@@ -111,6 +111,7 @@ class Table(UTableWidget):
 
         days_count = calendar.monthrange(self.year, self.month)[1]
         self.setRowCount(days_count)
+        self.verticalHeader().setDefaultSectionSize(30)
 
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
@@ -152,7 +153,7 @@ class Table(UTableWidget):
 
         minutes = current.hour * 60 + current.minute if current else default
 
-        editor = UTimeEdit(JsonData.time_format, self)
+        editor = UTimeEdit(JsonData.time_format, self.viewport())
         editor.set_minutes(minutes)
         editor.editingFinished.connect(self._commit_editor)
         editor.cancelled.connect(self._cancel_editor)
