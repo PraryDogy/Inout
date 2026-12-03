@@ -2,13 +2,16 @@ import calendar
 import datetime as dt
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QAbstractItemView, QDateTimeEdit, QHeaderView,
-                             QTableWidgetItem)
+from PyQt6.QtGui import QAction, QContextMenuEvent
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDateTimeEdit,
+                             QHeaderView, QTableWidgetItem)
 from sqlalchemy import insert, select, update
 
 from cfg import JsonData
 from system.database import Dbase, Shedule, make_day_values
-from ._base_widgets import UTableWidget, UTimeEdit
+from system.lang import Lng
+
+from ._base_widgets import UMenu, UTableWidget, UTimeEdit
 
 DASH = "—"
 PLANNED_MINUTES = 8 * 60
@@ -185,11 +188,13 @@ class Table(UTableWidget):
         self.removeCellWidget(day.day - 1, col)
         self._save_time(day, col, minutes)
 
-    def _save_time(self, day: dt.date, col: int, minutes: int):
+    def _save_time(self, day: dt.date, col: int, minutes: int | None):
         if self.user_index is None:
             return
 
-        new_time = dt.datetime.combine(day, dt.time(minutes // 60, minutes % 60))
+        new_time = None if minutes is None else dt.datetime.combine(
+            day, dt.time(minutes // 60, minutes % 60)
+        )
 
         with Dbase.main_engine.begin() as conn:
             rec = conn.execute(
@@ -198,6 +203,9 @@ class Table(UTableWidget):
                     Shedule.work_date == day,
                 )
             ).first()
+
+            if rec is None and new_time is None:
+                return  # стирать нечего
 
             income = rec.income_at if rec else None
             outcome = rec.outcome_at if rec else None
@@ -217,6 +225,13 @@ class Table(UTableWidget):
                 planned_minutes=PLANNED_MINUTES,
             )
 
+            # make_day_values не сбрасывает строковые поля, поэтому очищаем их явно
+            if new_time is None:
+                if col == 2:
+                    values.update(income_24=None, income_12=None)
+                else:
+                    values.update(outcome_24=None, outcome_12=None)
+
             if rec:
                 conn.execute(update(Shedule.table).where(Shedule.id == rec.id).values(**values))
             else:
@@ -231,3 +246,46 @@ class Table(UTableWidget):
         self.year = year
         self.month = month
         self.refresh()
+
+    # ---------- клавиатура и меню ----------
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            row, col = self.currentRow(), self.currentColumn()
+            if row >= 0 and col in (2, 3):
+                self._erase_cell(row, col)
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event: QContextMenuEvent):
+        index = self.indexAt(event.pos())
+        if not index.isValid():
+            return
+
+        row, col = index.row(), index.column()
+        self.setCurrentCell(row, col)
+
+        menu = UMenu(parent=self)
+
+        copy_act = QAction(Lng.copy, menu)
+        copy_act.triggered.connect(lambda: self._copy_cell(row, col))
+        menu.addAction(copy_act)
+
+        if col in (2, 3):
+            erase_act = QAction(Lng.erase, menu)
+            erase_act.triggered.connect(lambda: self._erase_cell(row, col))
+            menu.addAction(erase_act)
+
+        menu.show_menu_under_cursor(event)
+
+    def _copy_cell(self, row: int, col: int):
+        item = self.item(row, col)
+        if item and item.text() != DASH:
+            QApplication.clipboard().setText(item.text())
+
+    def _erase_cell(self, row: int, col: int):
+        if self.user_index is None:
+            return
+        self._commit_editor()
+        day = dt.date(self.year, self.month, row + 1)
+        self._save_time(day, col, None)

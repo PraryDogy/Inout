@@ -65,3 +65,4 @@ class Lng:
 	month_10 = ("октября", "October")
 	month_11 = ("ноября", "November")
 	month_12 = ("декабря", "December")
+	erase = ("Стереть", "Erase")
