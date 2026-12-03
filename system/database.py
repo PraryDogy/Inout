@@ -12,7 +12,7 @@ DB_SCHEMA_VERSION = 4  # 4 = users + shedule с датой, временем, AM
 users_table = sqlalchemy.Table(
     "users", METADATA,
     Column("id", Integer, primary_key=True),
-    Column("name", Text, nullable=False),
+    Column("name", Text, nullable=False, unique=True),
     Column("shift_start", Time),                        # начало рабочего дня, напр. 09:00
     Column("shift_end", Time),                          # конец рабочего дня, напр. 18:00
 )

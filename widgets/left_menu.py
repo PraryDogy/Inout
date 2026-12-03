@@ -19,6 +19,10 @@ from system.database import Dbase, User
 # расписание
 
 
+def load_user():
+    ...
+
+
 
 class LeftMenu(TransparentWidget):
     def __init__(self, parent):
