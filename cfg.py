@@ -76,9 +76,6 @@ class JsonData:
             "app_ver": cls.app_ver,
             "lng_index": cls.lng_index,
             "theme": cls.theme,
-            "scaner_minutes": cls.scaner_minutes,
-            "hide_digits_mf_lst": cls.hide_digits_mf_lst,
-            "square_thumbs": cls.square_thumbs
         }
     
     @classmethod
