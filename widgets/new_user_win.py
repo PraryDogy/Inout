@@ -14,7 +14,6 @@ from ._base_widgets import (
     ActiveButton, LightGroupBox, TitleWidget, TransparentLabel,
     UMainWindow, ULineEdit, UPushButton,
 )
-from .table import TimeSpinBox
 from ._base_widgets import UTableWidget, UTimeEdit
 DEFAULT_START = 9 * 60    # 09:00
 DEFAULT_END = 18 * 60     # 18:00

@@ -1,16 +1,14 @@
 import calendar
 import datetime as dt
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QValidator
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QAbstractItemView, QDateTimeEdit, QHeaderView,
                              QTableWidgetItem)
 from sqlalchemy import insert, select, update
 
-from cfg import JsonData  # уточните путь
-from system.database import Dbase, Shedule, make_day_values  # уточните путь
-
-from ._base_widgets import USpinBox, UTableWidget, UTimeEdit
+from cfg import JsonData
+from system.database import Dbase, Shedule, make_day_values
+from ._base_widgets import UTableWidget, UTimeEdit
 
 DASH = "—"
 PLANNED_MINUTES = 8 * 60
@@ -56,58 +54,9 @@ def debt_to_hm(minutes: int | None) -> str:
     return f"{sign}{h:02d}:{m:02d}"
 
 
-class TimeSpinBox(USpinBox):
-    """Значение — минуты от начала суток (0..1439), показывается как время."""
-
-    def __init__(self, time_format: int, parent=None):
-        super().__init__(parent)
-        self._time_format = time_format
-        self.setRange(0, 24 * 60 - 1)
-        self.setSingleStep(5)
-        self.setWrapping(True)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-    def textFromValue(self, minutes: int) -> str:
-        h, m = divmod(minutes, 60)
-        if self._time_format == 12:
-            suffix = "AM" if h < 12 else "PM"
-            return f"{h % 12 or 12:02d}:{m:02d} {suffix}"
-        return f"{h:02d}:{m:02d}"
-
-    def valueFromText(self, text: str) -> int:
-        try:
-            return self._parse(text)
-        except ValueError:
-            return self.value()
-
-    def validate(self, text: str, pos: int):
-        try:
-            self._parse(text)
-            return QValidator.State.Acceptable, text, pos
-        except ValueError:
-            return QValidator.State.Intermediate, text, pos
-
-    @staticmethod
-    def _parse(text: str) -> int:
-        s = text.strip().upper()
-        am = s.endswith("AM")
-        pm = s.endswith("PM")
-        s = s.replace("AM", "").replace("PM", "").strip()
-
-        h_str, _, m_str = s.partition(":")
-        h, m = int(h_str), int(m_str)
-
-        if am and h == 12:
-            h = 0
-        elif pm and h != 12:
-            h += 12
-
-        if not (0 <= h < 24 and 0 <= m < 60):
-            raise ValueError(text)
-        return h * 60 + m
-
-
 class Table(UTableWidget):
+    data_changed = pyqtSignal()
+
     def __init__(self, parent, user_index: int | None):
         super().__init__(parent)
         today = dt.date.today()
@@ -116,7 +65,7 @@ class Table(UTableWidget):
         self.month = today.month
         self._records: dict[dt.date, object] = {}
 
-        self._editor: TimeSpinBox | None = None
+        self._editor: UTimeEdit | None = None
         self._editor_day: dt.date | None = None
         self._editor_col: int | None = None
 
@@ -184,7 +133,7 @@ class Table(UTableWidget):
         if col not in (2, 3) or self.user_index is None:
             return
 
-        # если уже открыт другой редактор, сначала сохраняем его
+        # если открыт другой редактор, сначала сохраняем его
         self._commit_editor()
 
         day = dt.date(self.year, self.month, row + 1)
@@ -212,14 +161,6 @@ class Table(UTableWidget):
         editor.setFocus()
         editor.setCurrentSection(QDateTimeEdit.Section.HourSection)
 
-        self._editor = editor
-        self._editor_day = day
-        self._editor_col = col
-
-        self.setCellWidget(row, col, editor)
-        editor.setFocus()
-        editor.selectAll()
-
     def _cancel_editor(self):
         if self._editor is None:
             return
@@ -240,7 +181,7 @@ class Table(UTableWidget):
         self._editor_col = None
 
         minutes = editor.minutes()
-        self.removeCellWidget(day.day - 1, col)  # виджет удаляется через deleteLater
+        self.removeCellWidget(day.day - 1, col)
         self._save_time(day, col, minutes)
 
     def _save_time(self, day: dt.date, col: int, minutes: int):
@@ -281,6 +222,7 @@ class Table(UTableWidget):
                 conn.execute(insert(Shedule.table).values(**values))
 
         self.refresh()
+        self.data_changed.emit()
 
     # ---------- навигация ----------
 
@@ -288,4 +230,3 @@ class Table(UTableWidget):
         self.year = year
         self.month = month
         self.refresh()
-

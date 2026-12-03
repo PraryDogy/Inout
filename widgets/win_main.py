@@ -6,7 +6,7 @@ from cfg import JsonData
 from system.lang import Lng
 
 from ._base_widgets import UMainWindow, UPushButton
-from .left_menu import LeftMenu
+from .left_menu import LeftMenu, load_user
 from .new_user_win import NewUserWin
 from .table import Table
 
@@ -16,10 +16,17 @@ class WinMain(UMainWindow):
 		super().__init__(parent)
 		self.new_user_win: NewUserWin | None = None
 
-		if JsonData.user_index is None:
+		user_index = JsonData.user_index
+		if user_index is not None and load_user(user_index) is None:
+			# индекс из cfg.json не найден в БД: сбрасываем, чтобы не падать
+			JsonData.user_index = None
+			JsonData.write_json_data()
+			user_index = None
+
+		if user_index is None:
 			self._setup_no_user()
 		else:
-			self._setup_with_user(JsonData.user_index)
+			self._show_user(user_index)
 
 	# ---------- нет пользователя ----------
 
@@ -35,12 +42,11 @@ class WinMain(UMainWindow):
 		self.central_layout.addStretch()
 
 	def _open_new_user(self):
-		# не открываем второе окно поверх первого
 		if self.new_user_win is not None:
 			self.new_user_win.activateWindow()
 			return
 
-		self.new_user_win = NewUserWin()
+		self.new_user_win = NewUserWin(self)
 		self.new_user_win.user_created.connect(self._on_user_created)
 		self.new_user_win.destroyed.connect(self._on_new_user_win_closed)
 		self.new_user_win.center_to_parent(self)
@@ -50,18 +56,24 @@ class WinMain(UMainWindow):
 		self.new_user_win = None
 
 	def _on_user_created(self, user_index: int):
-		self._clear_central()
-		self._setup_with_user(user_index)
+		self._show_user(user_index)
 		self.center_screen()
 
-	# ---------- есть пользователь ----------
+	# ---------- пользователь выбран ----------
 
-	def _setup_with_user(self, user_index: int):
+	def _show_user(self, user_index: int):
+		self._clear_central()
+
 		self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
 		self.central_layout.addWidget(self.splitter)
 
 		self.left_menu = LeftMenu(self, user_index)
 		self.table = Table(self, user_index)
+
+		self.left_menu.user_selected.connect(self._switch_user)
+		self.left_menu.new_user_requested.connect(self._open_new_user)
+		self.left_menu.edit_requested.connect(self._edit_user)
+		self.table.data_changed.connect(self.left_menu.refresh_debt)
 
 		self.splitter.addWidget(self.left_menu)
 		self.splitter.addWidget(self.table)
@@ -75,15 +87,21 @@ class WinMain(UMainWindow):
 		total = self.width() - 20
 		self.splitter.setSizes([total // 4, total * 3 // 4])
 
+	def _switch_user(self, user_index: int):
+		if user_index == JsonData.user_index:
+			return
+		JsonData.user_index = user_index
+		JsonData.write_json_data()
+		self._show_user(user_index)
+
+	def _edit_user(self, user_index: int):
+		# окно редактирования пользователя: следующий шаг
+		pass
+
 	# ---------- служебное ----------
 
 	def _clear_central(self):
-		while self.central_layout.count():
-			item = self.central_layout.takeAt(0)
-			if item.widget():
-				item.widget().deleteLater()
-			elif item.layout():
-				self._clear_layout(item.layout())
+		self._clear_layout(self.central_layout)
 
 	@staticmethod
 	def _clear_layout(layout):
