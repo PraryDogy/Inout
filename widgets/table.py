@@ -202,6 +202,7 @@ class Table(UTableWidget):
         editor = UTimeEdit(JsonData.time_format, self)
         editor.set_minutes(minutes)
         editor.editingFinished.connect(self._commit_editor)
+        editor.cancelled.connect(self._cancel_editor)
 
         self._editor = editor
         self._editor_day = day
@@ -218,6 +219,15 @@ class Table(UTableWidget):
         self.setCellWidget(row, col, editor)
         editor.setFocus()
         editor.selectAll()
+
+    def _cancel_editor(self):
+        if self._editor is None:
+            return
+        row, col = self._editor_day.day - 1, self._editor_col
+        self._editor = None
+        self._editor_day = None
+        self._editor_col = None
+        self.removeCellWidget(row, col)
 
     def _commit_editor(self):
         editor = self._editor
@@ -278,3 +288,4 @@ class Table(UTableWidget):
         self.year = year
         self.month = month
         self.refresh()
+

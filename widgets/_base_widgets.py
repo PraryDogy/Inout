@@ -2,24 +2,24 @@ import math
 from pathlib import Path
 from typing import Literal
 
-from PyQt6.QtCore import (QEvent, QPoint, QRect, QRectF, QSize, Qt, pyqtSignal)
+from PyQt6.QtCore import (QEvent, QPoint, QRect, QRectF, QSize, Qt, QTime,
+                          pyqtSignal)
 from PyQt6.QtGui import (QAction, QCloseEvent, QColor, QContextMenuEvent,
                          QFontMetrics, QIcon, QPainter, QPainterPath, QPalette)
 from PyQt6.QtSvgWidgets import QSvgWidget
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QFrame,
-                             QGroupBox, QHBoxLayout, QLabel, QLayout,
-                             QLineEdit, QListWidget, QListWidgetItem,
-                             QMainWindow, QMenu, QPushButton, QScrollArea,
-                             QSizePolicy, QSlider, QSpinBox, QStyle,
-                             QStyledItemDelegate, QStyleOptionViewItem,
-                             QTableWidget, QTextEdit, QTreeView, QTreeWidget,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QFrame, QGroupBox,
+                             QHBoxLayout, QLabel, QLayout, QLineEdit,
+                             QListWidget, QListWidgetItem, QMainWindow, QMenu,
+                             QPushButton, QScrollArea, QSizePolicy, QSlider,
+                             QSpinBox, QStyle, QStyledItemDelegate,
+                             QStyleOptionViewItem, QTableWidget, QTextEdit,
+                             QTimeEdit, QTreeView, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from cfg import Static
 from system.icon_cache import gray
 from system.lang import Lng
 from system.themes import ThemeChanger
-
 
 # =====================================================================
 # БАЗОВЫЕ ОБЁРТКИ
@@ -519,12 +519,8 @@ class USpinBox(QSpinBox):
         return super().enterEvent(event)
 
 
-from PyQt6.QtCore import QTime
-from PyQt6.QtWidgets import QTimeEdit
-
-
 class UTimeEdit(QTimeEdit):
-    """Ввод времени по секциям: часы и минуты, только цифры."""
+    cancelled = pyqtSignal()
 
     def __init__(self, time_format: int, parent=None):
         super().__init__(parent)
@@ -533,6 +529,16 @@ class UTimeEdit(QTimeEdit):
         self.setKeyboardTracking(False)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setFixedHeight(27)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            event.accept()          # секция не очищается, время всегда валидно
+            return
+        if key == Qt.Key.Key_Escape:
+            self.cancelled.emit()   # закрыть без сохранения
+            return
+        super().keyPressEvent(event)
 
     def enterEvent(self, event):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -544,6 +550,29 @@ class UTimeEdit(QTimeEdit):
     def minutes(self) -> int:
         t = self.time()
         return t.hour() * 60 + t.minute()
+
+    def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:
+        menu = UMenu(parent=self)
+
+        copy_act = QAction(text=Lng.copy, parent=menu)
+        copy_act.triggered.connect(
+            lambda: QApplication.clipboard().setText(self.time().toString(self.displayFormat()))
+        )
+
+        paste_act = QAction(text=Lng.paste, parent=menu)
+        paste_act.triggered.connect(self._paste_time)
+
+        menu.addAction(copy_act)
+        menu.addAction(paste_act)
+        menu.show_menu_under_cursor(a0)
+
+    def _paste_time(self, *args):
+        text = QApplication.clipboard().text().strip()
+        t = QTime.fromString(text, self.displayFormat())
+        if not t.isValid():
+            t = QTime.fromString(text, "HH:mm")
+        if t.isValid():
+            self.setTime(t)
 
 
 class USlider(QSlider):
