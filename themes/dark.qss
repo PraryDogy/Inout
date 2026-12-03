@@ -640,13 +640,14 @@ UTableWidget QTableCornerButton::section {
 }
 
 UTableWidget QHeaderView::section {
-    background: #1d2834;
-    color: #9aa6b2;
+    background: #141c25;
+    color: #c9d1da;
     border: none;
     border-bottom: 1px solid #223040;
-    padding: 5px 8px 5px 8px;
-    font-size: 11px;
-    font-weight: normal;
+    padding: 6px 8px 6px 8px;
+    font-size: 13px;
+    font-weight: bold;
+    text-align: left;
 }
 
 UTableWidget::item {

@@ -2,14 +2,18 @@ import calendar
 import datetime as dt
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QValidator
 from PyQt6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidgetItem
-from sqlalchemy import select
+from sqlalchemy import insert, select, update
 
-from system.database import Dbase, Shedule          # уточните путь
-from cfg import JsonData                 # уточните путь
-from ._base_widgets import UTableWidget
+from system.database import Dbase, Shedule, make_day_values   # уточните путь
+from cfg import JsonData                                      # уточните путь
+from ._base_widgets import UTableWidget, USpinBox
 
 DASH = "—"
+PLANNED_MINUTES = 8 * 60
+DEFAULT_ARRIVAL = 9 * 60     # 09:00, если приход ещё не заполнен
+DEFAULT_DEPARTURE = 18 * 60  # 18:00, если уход ещё не заполнен
 
 HEADERS = {
     0: ["День недели", "Дата", "Приход", "Уход", "Задолженность"],
@@ -50,6 +54,57 @@ def debt_to_hm(minutes: int | None) -> str:
     return f"{sign}{h:02d}:{m:02d}"
 
 
+class TimeSpinBox(USpinBox):
+    """Значение — минуты от начала суток (0..1439), показывается как время."""
+
+    def __init__(self, time_format: int, parent=None):
+        super().__init__(parent)
+        self._time_format = time_format
+        self.setRange(0, 24 * 60 - 1)
+        self.setSingleStep(5)
+        self.setWrapping(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def textFromValue(self, minutes: int) -> str:
+        h, m = divmod(minutes, 60)
+        if self._time_format == 12:
+            suffix = "AM" if h < 12 else "PM"
+            return f"{h % 12 or 12:02d}:{m:02d} {suffix}"
+        return f"{h:02d}:{m:02d}"
+
+    def valueFromText(self, text: str) -> int:
+        try:
+            return self._parse(text)
+        except ValueError:
+            return self.value()
+
+    def validate(self, text: str, pos: int):
+        try:
+            self._parse(text)
+            return QValidator.State.Acceptable, text, pos
+        except ValueError:
+            return QValidator.State.Intermediate, text, pos
+
+    @staticmethod
+    def _parse(text: str) -> int:
+        s = text.strip().upper()
+        am = s.endswith("AM")
+        pm = s.endswith("PM")
+        s = s.replace("AM", "").replace("PM", "").strip()
+
+        h_str, _, m_str = s.partition(":")
+        h, m = int(h_str), int(m_str)
+
+        if am and h == 12:
+            h = 0
+        elif pm and h != 12:
+            h += 12
+
+        if not (0 <= h < 24 and 0 <= m < 60):
+            raise ValueError(text)
+        return h * 60 + m
+
+
 class Table(UTableWidget):
     def __init__(self, parent, user_index: int | None):
         super().__init__(parent)
@@ -57,14 +112,25 @@ class Table(UTableWidget):
         self.user_index = user_index
         self.year = today.year
         self.month = today.month
+        self._records: dict[dt.date, object] = {}
+
+        self._editor: TimeSpinBox | None = None
+        self._editor_day: dt.date | None = None
+        self._editor_col: int | None = None
 
         self.setColumnCount(len(HEADERS[0]))
         self.verticalHeader().setVisible(False)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.horizontalHeader().setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.cellDoubleClicked.connect(self._on_double_click)
 
         self.refresh()
+
+    # ---------- загрузка ----------
 
     def _fetch_records(self) -> dict[dt.date, object]:
         if self.user_index is None:
@@ -86,14 +152,16 @@ class Table(UTableWidget):
         time_format = JsonData.time_format
 
         self.setHorizontalHeaderLabels(HEADERS[lng])
+        self._records = self._fetch_records()
 
-        records = self._fetch_records()
         days_count = calendar.monthrange(self.year, self.month)[1]
         self.setRowCount(days_count)
 
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+
         for row in range(days_count):
             day = dt.date(self.year, self.month, row + 1)
-            rec = records.get(day)
+            rec = self._records.get(day)
 
             cells = [
                 WEEKDAYS[lng][day.weekday()],
@@ -105,8 +173,96 @@ class Table(UTableWidget):
 
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(align)
                 self.setItem(row, col, item)
+
+    # ---------- редактирование времени ----------
+
+    def _on_double_click(self, row: int, col: int):
+        if col not in (2, 3) or self.user_index is None:
+            return
+
+        # если уже открыт другой редактор, сначала сохраняем его
+        self._commit_editor()
+
+        day = dt.date(self.year, self.month, row + 1)
+        rec = self._records.get(day)
+
+        if col == 2:
+            current = rec.income_at if rec else None
+            default = DEFAULT_ARRIVAL
+        else:
+            current = rec.outcome_at if rec else None
+            default = DEFAULT_DEPARTURE
+
+        minutes = current.hour * 60 + current.minute if current else default
+
+        editor = TimeSpinBox(JsonData.time_format, self)
+        editor.setValue(minutes)
+        editor.editingFinished.connect(self._commit_editor)
+
+        self._editor = editor
+        self._editor_day = day
+        self._editor_col = col
+
+        self.setCellWidget(row, col, editor)
+        editor.setFocus()
+        editor.selectAll()
+
+    def _commit_editor(self):
+        editor = self._editor
+        if editor is None:
+            return
+
+        day, col = self._editor_day, self._editor_col
+        self._editor = None
+        self._editor_day = None
+        self._editor_col = None
+
+        minutes = editor.value()
+        self.removeCellWidget(day.day - 1, col)  # виджет удаляется через deleteLater
+        self._save_time(day, col, minutes)
+
+    def _save_time(self, day: dt.date, col: int, minutes: int):
+        if self.user_index is None:
+            return
+
+        new_time = dt.datetime.combine(day, dt.time(minutes // 60, minutes % 60))
+
+        with Dbase.main_engine.begin() as conn:
+            rec = conn.execute(
+                select(Shedule.table).where(
+                    Shedule.user_id == self.user_index,
+                    Shedule.work_date == day,
+                )
+            ).first()
+
+            income = rec.income_at if rec else None
+            outcome = rec.outcome_at if rec else None
+            break_minutes = (rec.break_minutes or 0) if rec else 0
+
+            if col == 2:
+                income = new_time
+            else:
+                outcome = new_time
+
+            values = make_day_values(
+                self.user_index,
+                day,
+                income_at=income,
+                outcome_at=outcome,
+                break_minutes=break_minutes,
+                planned_minutes=PLANNED_MINUTES,
+            )
+
+            if rec:
+                conn.execute(update(Shedule.table).where(Shedule.id == rec.id).values(**values))
+            else:
+                conn.execute(insert(Shedule.table).values(**values))
+
+        self.refresh()
+
+    # ---------- навигация ----------
 
     def set_month(self, year: int, month: int):
         self.year = year
