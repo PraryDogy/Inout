@@ -1,0 +1,1658 @@
+import os
+import re
+
+from PyQt6.QtCore import (QMimeData, QPoint, QRect, QSize, Qt, QTimer, QUrl,
+                          pyqtSignal)
+from PyQt6.QtGui import (QAction, QColor, QContextMenuEvent, QDrag, QFont,
+                         QFontMetrics, QIcon, QImage, QKeyEvent, QMouseEvent,
+                         QPainter, QPixmap, QResizeEvent)
+from PyQt6.QtSvgWidgets import QSvgWidget
+from PyQt6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout,
+                             QRubberBand, QVBoxLayout)
+
+from cfg import Dynamic, JsonData, Static
+from system.icon_cache import gray, register
+from system.items import DataItem, Mf
+from system.lang import Lng
+from system.runnable import (AppsScanner, SmoothSignals, SmoothThumbsTask,
+                             ThumbnailsLoader, UThreadPool)
+from system.utils import Utils
+
+from ._base_widgets import (FlowLayout, SvgBg, TagWidget, TransparentFrame,
+                            TransparentLabel, TransparentWidget, UMenu,
+                            UPushButton, UScrollVerticalArea, USep)
+from .actions import (CollageAction, CopyFiles, CopyPath, GoToThumbnail,
+                      OpenInView, PasteFiles, RemoveFiles, RevealInFinder,
+                      Save, ScanerRestart, SetFav, UpdateThumbAction,
+                      WinInfoAction)
+from .win_filters import DatesWidget
+
+CONTROLS_MARGIN = 10
+
+
+class ThumbImgWidget(TransparentLabel):
+	_badge_font = None  # общий для всех миниатюр, создаётся лениво
+
+	def __init__(self):
+		super().__init__()
+		self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+		self._saved_pixmap = None
+		self.badge_text = ""
+		self._badge_rect: QRect | None = None  # пересчитывается при смене текста или размера
+
+	@classmethod
+	def _get_font(cls) -> QFont:
+		if cls._badge_font is None:
+			f = QFont(QApplication.font())
+			f.setBold(True)
+			f.setPointSizeF(max(7.0, f.pointSizeF() * 0.85))
+			cls._badge_font = f
+		return cls._badge_font
+
+	def set_badge_text(self, text: str):
+		self.badge_text = text
+		self._badge_rect = None  # пересчитаем в paintEvent
+
+	def _calc_badge_rect(self, painter: QPainter) -> QRect:
+		painter.setFont(self._get_font())
+		fm = painter.fontMetrics()
+		w = fm.horizontalAdvance(self.badge_text) + 8
+		h = fm.height() + 4
+		return QRect(self.width() - w - 4, 4, w, h)
+
+	def paintEvent(self, event):
+		super().paintEvent(event)
+		if not self.badge_text or self.pixmap() is None or self.pixmap().isNull():
+			return
+		p = QPainter(self)
+		p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+		if self._badge_rect is None or self._badge_rect.right() + 4 != self.width():
+			self._badge_rect = self._calc_badge_rect(p)
+		rect = self._badge_rect
+		p.setPen(Qt.PenStyle.NoPen)
+		p.setBrush(QColor(0, 0, 0, 170))
+		p.drawRoundedRect(rect, 3, 3)
+		p.setPen(QColor(255, 255, 255))
+		p.setFont(self._get_font())
+		p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.badge_text)
+		p.end()
+
+	def show_updating(self):
+		"""Показывает текст 'обновление' вместо изображения."""
+		self._saved_pixmap = self.pixmap()
+		self.setPixmap(QPixmap())
+		self.setText(Lng.updating)
+
+	def restore_image(self):
+		"""Удаляет текст и возвращает исходное изображение."""
+		self.setText("")
+		if self._saved_pixmap:
+			self.setPixmap(self._saved_pixmap)
+
+
+class ThumbFilenameWid(TransparentLabel):
+	def __init__(self, filename: str):
+		super().__init__(filename)
+		self.set_elide(True)
+		self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+
+class ThumbBlueTextWidget(TransparentLabel):
+	def __init__(self, data_item: DataItem):
+		day_month_year = f"{Lng.changed_short} {data_item.day_month_year}"
+		super().__init__(day_month_year)
+		self.set_elide(True)
+		self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+		self.set_style("gray", "regular", "regular")
+
+
+class ThumbMiuzBlueTextWidget(TransparentLabel):
+	COLLECTION_RE = re.compile(r"^/+(?:\d+\s+)?([^/]+)")
+
+	def __init__(self, data_item: DataItem):
+		root = os.path.dirname(data_item.rel_path)
+		if len(root) == 1:
+			miuz_collection_name = Mf.current_mf.mf_alias
+		else:
+			paths_list = root.split(os.sep)
+			miuz_collection_name = paths_list[1]
+		day_month_year = f"{Lng.changed_short} {data_item.day_month_year}"
+		super().__init__(f"{day_month_year}\n{miuz_collection_name}")
+		self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+		self.set_elide(True)
+		self.set_style("gray", "regular", "regular")
+
+
+class Thumb(TransparentFrame):
+	sym_star = "\U00002605"
+	thumb_width = 0
+	thumb_offset = 0
+	img_w = 0       # ширина области картинки
+	img_h = 0       # высота области картинки
+	frame_w = 0     # полная ширина виджета Thumb
+	frame_h = 0     # полная высота виджета Thumb
+	blue_text_class = ThumbBlueTextWidget
+	BORDER_W = 2  # должна совпадать с border в QSS для Thumb и SquareThumb
+
+	# не передавай PARENT в Thumb, иначе не отображаются
+
+	def __init__(self, data_item: DataItem):
+		super().__init__()
+		self.row, self.col, self.idx = 0, 0, 0   # idx — линейный индекс в сетке
+		self.data_item = data_item
+		if self.data_item.fav:
+			self.data_item.filename = f"{self.sym_star} {self.data_item.filename}"
+
+		self._size_key = None
+		self._pixmap_index = None
+		self._framed = False
+		self._pixmap_fast = False  # картинка сейчас нарисована быстрым методом
+
+		# --- Layout ---
+		self.v_lay = QVBoxLayout(self)
+		self.v_lay.setSpacing(3)
+		self.v_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+		self.img_wid = ThumbImgWidget()
+		self.v_lay.addWidget(self.img_wid, alignment=Qt.AlignmentFlag.AlignCenter)
+		self.img_wid.set_badge_text(self.data_item.ext)
+
+		self._add_captions()
+
+		ext = f"{Lng.type_}: {self.data_item.ext}"
+		filename = f"{Lng.file_name}: {self.data_item.filename}"
+		location = f"{Lng.location}: {self.data_item.abs_path}"
+		modified = f"{Lng.modified}: {self.data_item.day_month_year} {self.data_item.hour_min_sec}"
+		self.setToolTip("\n".join([ext, filename, location, modified]))
+
+		self.set_text_and_size()
+
+	# --- Геометрия: считается один раз в calculate_size ---
+
+	@classmethod
+	def _img_box_size(cls) -> tuple[int, int]:
+		return (cls.thumb_width + cls.thumb_offset, cls.thumb_width)
+
+	@classmethod
+	def _margins(cls) -> tuple[int, int, int, int]:
+		return (10, 10, 10, 5)
+
+	@classmethod
+	def _captions_height(cls) -> int:
+		# Оценка по метрикам шрифта: имя файла + строки даты,
+		# плюс spacing и addSpacing(5) между элементами лейаута
+		fm = QFontMetrics(QApplication.font())
+		lines = 2 if cls.blue_text_class is ThumbMiuzBlueTextWidget else 1
+		return fm.height() * (1 + lines) + 5 + 3 * 3
+
+	@classmethod
+	def calculate_size(cls):
+		ind = Dynamic.current_pixmap_size_index
+		cls.thumb_width = Static.THUMB_WIDTHS[ind]
+		cls.thumb_offset = Static.THUMB_OFFSETS[ind]
+		if Static.MIUZ_ZIP.exists():
+			Thumb.blue_text_class = ThumbMiuzBlueTextWidget
+
+		cls.img_w, cls.img_h = cls._img_box_size()
+		left, top, right, bottom = cls._margins()
+		b = cls.BORDER_W * 2
+		cls.frame_w = cls.img_w + left + right + b
+		cls.frame_h = cls.img_h + top + bottom + cls._captions_height() + b
+
+	# --- Построение лейаута ---
+
+	def _add_captions(self):
+		self.v_lay.setContentsMargins(*self._margins())
+		self.v_lay.addSpacing(2)
+		self.white_text_wid = ThumbFilenameWid(self.data_item.filename)
+		self.v_lay.addWidget(self.white_text_wid, alignment=Qt.AlignmentFlag.AlignCenter)
+		self.blue_text_wid = self.blue_text_class(self.data_item)
+		self.v_lay.addWidget(self.blue_text_wid, alignment=Qt.AlignmentFlag.AlignCenter)
+
+	# --- Стили ---
+
+	def _update_style(self):
+		# Принудительное обновление QSS-стиля виджета
+		self.style().unpolish(self)
+		self.style().polish(self)
+
+	def _set_framed(self, value: bool):
+		# polish дорогой, поэтому вызываем только при реальном изменении
+		if self._framed == value:
+			return
+		self._framed = value
+
+		if value:
+			value = "frame"
+		else:
+			value = "noframe"
+
+		self.setProperty("framed", value)
+		self._update_style()
+
+	def set_frame(self):
+		self._set_framed(True)
+
+	def set_no_frame(self):
+		self._set_framed(False)
+
+	# --- Картинка и размер ---
+
+	def set_fast_pixmap(self, force: bool = False):
+		"""Ставит картинку текущего размера: из кэша, если есть, иначе быстро из base_qimage."""
+		idx = Dynamic.current_pixmap_size_index
+		if not force and self._pixmap_index == idx:
+			return
+
+		cached = self.data_item.resized_qimages[idx]
+		if cached is not None:
+			qimg, is_fast = cached, False
+		else:
+			qimg = Utils.scale_qimage_dpr(self.data_item.base_qimage,
+										  Static.THUMB_WIDTHS[idx], smooth=False)
+			is_fast = True
+
+		self._pixmap_index = idx
+		self._pixmap_fast = is_fast
+		self.img_wid.setPixmap(QPixmap.fromImage(qimg))
+
+	def apply_smooth(self, idx: int, qimg: QImage):
+		"""Подменяет быструю картинку сглаженной, если размер всё ещё тот же."""
+		if self._pixmap_index != idx or not self._pixmap_fast:
+			return
+		self._pixmap_fast = False
+		self.img_wid.setPixmap(QPixmap.fromImage(qimg))
+
+	def set_text_and_size(self):
+		# только геометрия, картинку не трогаем
+		key = (self.img_w, self.img_h, self.frame_w, self.frame_h)
+		if key != self._size_key:
+			self._size_key = key
+			self.img_wid.setFixedSize(self.img_w, self.img_h)
+			self.setFixedWidth(self.frame_w)
+
+	# --- Избранное ---
+
+	def _set_fav_data(self, value: int):
+		self.data_item.fav = 1 if value else 0
+		base = os.path.basename(self.data_item.rel_path)
+		self.data_item.filename = f"{self.sym_star} {base}" if value else base
+
+	def _update_caption(self):
+		self.white_text_wid.setText(self.data_item.filename)
+
+	def set_fav(self, value: int):
+		self._set_fav_data(value)
+		self._update_caption()
+
+
+class SquareThumb(Thumb):
+	@classmethod
+	def _img_box_size(cls) -> tuple[int, int]:
+		return (cls.thumb_width, cls.thumb_width)
+
+	@classmethod
+	def _margins(cls) -> tuple[int, int, int, int]:
+		return (3, 3, 3, 3)  # запас под рамку выделения, зазор задаёт spacing
+
+	@classmethod
+	def _captions_height(cls) -> int:
+		return 0
+
+	def _add_captions(self):
+		# Подписей в квадратном режиме нет
+		self.v_lay.setContentsMargins(*self._margins())
+
+	def _update_caption(self):
+		# Подписи нет, обновлять нечего
+		pass
+
+
+# class UpBtnLabel(TransparentLabel):
+# 	def __init__(self):
+# 		super().__init__()
+# 		self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+# 		self.setFixedSize(36, 36)
+
+
+# class UpBtn(TransparentWidget):
+# 	scroll_to_top = pyqtSignal()
+
+# 	def __init__(self, parent: TransparentWidget | None = None):
+# 		super().__init__(parent)
+# 		self.setCursor(Qt.CursorShape.PointingHandCursor)
+# 		self.setFixedSize(36, 36)
+
+# 		# 1. Отдельный класс подложки
+# 		self.label = UpBtnLabel()
+
+# 		# 2. Фиксированная SVG-иконка
+# 		self.svg_widget = QSvgWidget(str(gray("arrow_up.svg")), self)
+# 		self.svg_widget.setFixedSize(20, 20)
+# 		self.svg_widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+# 		register(self.svg_widget, "arrow_up.svg")
+
+# 		# 3. Наслоение через сетку
+# 		layout = QGridLayout(self)
+# 		layout.setContentsMargins(0, 0, 0, 0)
+# 		layout.setSpacing(0)
+# 		layout.addWidget(self.label, 0, 0)
+# 		layout.addWidget(self.svg_widget, 0, 0, Qt.AlignmentFlag.AlignCenter)
+
+# 		# Гарантируем, что подложка всегда строго под SVG
+# 		self.label.stackUnder(self.svg_widget)
+
+# 	def mouseReleaseEvent(self, ev: QMouseEvent | None) -> None:
+# 		if ev and ev.button() == Qt.MouseButton.LeftButton:
+# 			if self.rect().contains(ev.pos()):
+# 				self.scroll_to_top.emit()
+# 		super().mouseReleaseEvent(ev)
+
+
+class UpBtn(QSvgWidget):
+	scroll_to_top = pyqtSignal()
+
+	def __init__(self, parent):
+		super().__init__(str(Static.COLOR_ICONS / "arrow_up.svg"), parent)
+		self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+	def mouseReleaseEvent(self, event):
+		if event.button() == Qt.MouseButton.LeftButton:
+			self.scroll_to_top.emit()
+		return super().mouseReleaseEvent(event)
+
+
+class UpBtn(TransparentLabel):
+	scroll_to_top = pyqtSignal()
+
+	def __init__(self, parent):
+		super().__init__("", parent)
+		qimage = QImage(str(Static.GRAY_ICONS / "arrow_up.svg"))
+		qimage_scaled = Utils.scale_qimage_dpr(qimage, 50)
+		self.setPixmap(QPixmap.fromImage(qimage_scaled))
+		self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+	def mouseReleaseEvent(self, event):
+		if event.button() == Qt.MouseButton.LeftButton:
+			self.scroll_to_top.emit()
+		return super().mouseReleaseEvent(event)
+
+
+
+class UpBtn(TransparentFrame):
+	scroll_to_top = pyqtSignal()
+
+	def __init__(self, parent=None):
+		super().__init__(parent)
+		self.setObjectName("UpBtn")
+		self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+		self.setCursor(Qt.CursorShape.PointingHandCursor)
+		self.setFixedSize(36, 36)
+
+		lay = QVBoxLayout(self)
+		lay.setContentsMargins(0, 0, 0, 0)
+		lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+		self.svg = QSvgWidget(str(gray("arrow_up.svg")))
+		self.svg.setFixedSize(20, 20)
+		# клики проходят сквозь иконку к QLabel
+		self.svg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+		lay.addWidget(self.svg)
+
+		register(self.svg, "arrow_up.svg")
+
+	def mouseReleaseEvent(self, event):
+		if event.button() == Qt.MouseButton.LeftButton:
+			self.scroll_to_top.emit()
+		super().mouseReleaseEvent(event)
+
+
+class GridModeWidget(UPushButton):
+	load_st_grid = pyqtSignal()
+
+	def __init__(self):
+		self.MODES = {
+			False: Lng.captions_on,
+			True: Lng.captions_off
+		}
+
+		current = JsonData.square_thumbs
+		super().__init__(self.MODES[current])
+
+		self.setIcon(QIcon(str(gray("view_mode.svg"))))
+		register(self, "view_mode.svg")
+
+		self.menu_ = UMenu(parent=self)
+		self.setMenu(self.menu_)
+
+		self.actions_ = {}
+		for square, text in self.MODES.items():
+			act = QAction(text, self.menu_)
+			act.setCheckable(True)
+			act.triggered.connect(lambda _, s=square: self.change_mode(s))
+			self.menu_.addAction(act)
+			self.actions_[square] = act
+
+		self.actions_[current].setChecked(True)
+
+		self._fix_width()
+
+	def _fix_width(self):
+		metrics = QFontMetrics(self.font())
+		text_width = max(metrics.horizontalAdvance(text) for text in self.MODES.values())
+		self.setFixedWidth(text_width + 35 + self.iconSize().width())
+
+	def change_mode(self, square: bool):
+		JsonData.square_thumbs = square
+		self.setText(self.MODES[square])
+		self.load_st_grid.emit()
+		JsonData.write_json_data()
+
+
+class GridSortWidget(TransparentWidget):
+	load_st_grid = pyqtSignal()
+
+	def __init__(self):
+		super().__init__()
+
+		self.sort_icon = QIcon(str(gray("sort 2.svg")))
+
+		self.h_lay = QHBoxLayout(self)
+		self.h_lay.setContentsMargins(0, 0, 0, 0)
+		self.h_lay.setSpacing(5)
+		self.h_lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+		self.button = UPushButton("")
+		self.set_button_width()
+		self.set_sort_button_text()
+		self.button.setIcon(self.sort_icon)
+		self.h_lay.addWidget(self.button)
+
+		register(self.button, "sort 2.svg")
+
+		self.button_menu = UMenu(parent=self)
+		self.button.setMenu(self.button_menu)
+
+		mod_action = QAction(Lng.sort_by_mod, self.button_menu)
+		mod_action.triggered.connect(lambda: self.sort_btn_cmd(True))
+		self.button_menu.addAction(mod_action)
+
+		recent_action = QAction(Lng.sort_by_recent, self.button_menu)
+		recent_action.triggered.connect(lambda: self.sort_btn_cmd(False))
+		self.button_menu.addAction(recent_action)
+
+	def set_button_width(self):
+		word = max((Lng.sort_by_mod, Lng.sort_by_recent), key=len)
+		self.button.setText(word)
+		self.button.adjustSize()
+		offset = 40 # иконка слева и стрелочка справа
+		self.button.setFixedWidth(self.button.width() + offset)
+
+	def sort_btn_cmd(self, value: bool):
+		Dynamic.sort_by_mod_enabled = value
+		self.set_sort_button_text()
+		self.load_st_grid.emit()
+
+	def set_sort_button_text(self):
+		if Dynamic.sort_by_mod_enabled:
+			text = Lng.sort_by_mod
+		else:
+			text = Lng.sort_by_recent
+		self.button.setText(text)
+
+
+class GridFiltersWidget(TransparentWidget):
+	open_filters_win = pyqtSignal()
+
+	def __init__(self):
+		super().__init__()
+
+		self.sort_icon = QIcon(str(gray("filters.svg")))
+
+		self.h_lay = QHBoxLayout(self)
+		self.h_lay.setContentsMargins(0, 0, 0, 0)
+
+		self.button = UPushButton(Lng.filters)
+		self.button.clicked.connect(self.open_filters_win.emit)
+		self.button.setIcon(self.sort_icon)
+		self.h_lay.addWidget(self.button)
+		register(self.button, "filters.svg")
+
+
+class GridControlsWidget(TransparentWidget):
+	# Общий сигнал, который будет срабатывать при изменении сортировки или фильтров
+	load_st_grid = pyqtSignal()
+	open_filters_win = pyqtSignal()
+
+	def __init__(self):
+		super().__init__()
+
+		# Используем вертикальный лэйаут, чтобы расположить их друг под другом
+		self.v_lay = QHBoxLayout(self)
+		self.v_lay.setContentsMargins(CONTROLS_MARGIN, 0, CONTROLS_MARGIN, 0)
+		self.v_lay.setSpacing(10) # Отступ между виджетом сортировки и фильтрами
+
+		# Инициализируем внутренние виджеты
+		self.grid_mode_widget = GridModeWidget()
+		self.sort_widget = GridSortWidget()
+		self.filters_widget = GridFiltersWidget()
+
+		# Добавляем их в лэйаут
+		self.v_lay.addWidget(self.grid_mode_widget)
+		self.v_lay.addWidget(self.sort_widget)
+		self.v_lay.addWidget(self.filters_widget)
+
+		# Перенаправляем (пробрасываем) внутренние сигналы наверх
+		self.grid_mode_widget.load_st_grid.connect(self.load_st_grid.emit)
+		self.sort_widget.load_st_grid.connect(self.load_st_grid.emit)
+		self.filters_widget.open_filters_win.connect(self.open_filters_win.emit)
+
+		self.v_lay.addStretch()
+
+
+class GridTag(TagWidget):
+	def __init__(self, text, l_svg):
+		super().__init__(text, l_svg, gray("cancel_solid.svg"))
+		self.set_qss_style(self.qss_green)
+		self.right_svg_widget.setFixedSize(12, 12)
+		self.right_svg_lay.setContentsMargins(0, 1, 0, 0)
+
+
+class GridDatesTag(GridTag):
+	def __init__(self):
+		super().__init__(DatesWidget.readable_date, gray("calendar.svg"))
+		self.right_svg_clicked.connect(self.reset_dates)
+		self.text_widget.setMaximumWidth(250)
+
+	def reset_dates(self, *args):
+		Dynamic.py_date_start = None
+		Dynamic.py_date_end = None
+
+
+class GridWordTag(GridTag):
+	def __init__(self, text):
+		super().__init__(text, gray("tags.svg"))
+		self.right_svg_clicked.connect(self.remove_word_tag)
+
+	def remove_word_tag(self, *args):
+		Dynamic.word_tags_list.remove(self.text_widget.text())
+
+
+class GridFavTag(GridTag):
+	def __init__(self):
+		super().__init__(Lng.favorites, gray("star.svg"))
+		self.right_svg_clicked.connect(self.disable_fav_tag)
+
+	def disable_fav_tag(self):
+		Dynamic.favs_tag_enabled = False
+
+
+class GridNoSubfoldersTag(GridTag):
+	def __init__(self):
+		super().__init__(Lng.without_subfolders, gray("folder.svg"))
+		self.right_svg_clicked.connect(self.disable_subfolders_tag)
+
+	def disable_subfolders_tag(self, *args):
+		Dynamic.no_subfolders_tag_enabled = False
+
+
+class GridTextSearchTag(GridTag):
+	def __init__(self):
+		super().__init__(", ".join(Dynamic.search_words_list), gray("text_edit.svg"))
+
+
+class GridImgSearchTag(GridTag):
+	def __init__(self):
+		super().__init__(Lng.image_search, gray("camera.svg"))
+
+
+
+class TagsWidget(TransparentWidget):
+	load_st_grid = pyqtSignal()
+	open_filters_win = pyqtSignal()
+	clear_word_search = pyqtSignal()
+	open_word_search = pyqtSignal()
+	clear_img_search = pyqtSignal()
+	open_img_search = pyqtSignal()
+
+	def __init__(self, parent=None):
+		super().__init__(parent)
+
+		self.flow_layout = FlowLayout(self, spacing=7)
+		self.flow_layout.setContentsMargins(CONTROLS_MARGIN, 0, CONTROLS_MARGIN, 0)
+		self._create_tags()
+
+	def _create_tags(self):
+		if Dynamic.search_words_list:
+			tag = GridTextSearchTag()
+			tag.right_svg_clicked.connect(self.clear_word_search.emit)
+			tag.clicked.connect(self.open_word_search.emit)
+			self.flow_layout.addWidget(tag)
+
+		if Dynamic.img_search_thumb_paths:
+			tag = GridImgSearchTag()
+			tag.right_svg_clicked.connect(self.clear_img_search.emit)
+			tag.clicked.connect(self.open_img_search.emit)
+			self.flow_layout.addWidget(tag)
+
+		if Dynamic.favs_tag_enabled:
+			tag = GridFavTag()
+			tag.right_svg_clicked.connect(self.load_st_grid.emit)
+			tag.clicked.connect(self.open_filters_win.emit)
+			self.flow_layout.addWidget(tag)
+
+		if Dynamic.no_subfolders_tag_enabled:
+			tag = GridNoSubfoldersTag()
+			tag.right_svg_clicked.connect(self.load_st_grid.emit)
+			tag.clicked.connect(self.open_filters_win.emit)
+			self.flow_layout.addWidget(tag)
+
+		if Dynamic.py_date_start or Dynamic.py_date_end:
+			tag = GridDatesTag()
+			tag.right_svg_clicked.connect(self.load_st_grid.emit)
+			tag.clicked.connect(self.open_filters_win.emit)
+			self.flow_layout.addWidget(tag)
+
+		if Dynamic.word_tags_list:
+			for word in Dynamic.word_tags_list:
+				tag = GridWordTag(word)
+				tag.right_svg_clicked.connect(self.load_st_grid.emit)
+				tag.clicked.connect(self.open_filters_win.emit)
+				self.flow_layout.addWidget(tag)
+
+	def hasHeightForWidth(self):
+		return True
+
+	def heightForWidth(self, width):
+		return self.flow_layout.heightForWidth(width)
+
+	def sizeHint(self):
+		width = self.parentWidget().width() if self.parentWidget() else 500
+		return QSize(width, self.heightForWidth(width))
+
+
+class Grid(UScrollVerticalArea):
+	load_st_grid = pyqtSignal()
+	restart_scaner = pyqtSignal()
+	remove_files = pyqtSignal(list)
+	save_files = pyqtSignal(list)
+	path_bar_update = pyqtSignal(str)
+	open_img_view = pyqtSignal()
+	open_info_win = pyqtSignal(DataItem)
+	copy_path = pyqtSignal(list)
+	reveal_in_finder = pyqtSignal(list)
+	set_fav = pyqtSignal(tuple)
+	open_in_app = pyqtSignal(tuple)
+	paste_files = pyqtSignal()
+	set_files_to_copy = pyqtSignal(list)
+	update_thumb = pyqtSignal(list)
+	go_to_thumbnail = pyqtSignal(str)
+	finished_ = pyqtSignal()
+	collage = pyqtSignal(list)
+	open_filters_win = pyqtSignal()
+	selection_count_changed = pyqtSignal(int)
+	thumb_cls = Thumb
+	clear_word_search = pyqtSignal()
+	open_word_search = pyqtSignal()
+	clear_img_search = pyqtSignal()
+	open_img_search = pyqtSignal()
+
+
+	def __init__(self):
+		super().__init__()
+		qimage = QImage(str(Static.COLOR_ICONS / "copy_files.svg"))
+		qimage_scaled = Utils.scale_qimage_dpr(qimage, 80)
+		self.copy_files_icon = QPixmap.fromImage(qimage_scaled)
+
+		# --- Состояние и данные ---
+		self.wid_under_mouse: Thumb | None = None
+		self.origin_pos = QPoint()
+		self._sel: dict[Thumb, None] = {}      # выделение: ключи в порядке вставки, O(1)
+		self.ordered: list[Thumb] = []         # виджеты в порядке отображения, idx = позиция
+		self._cols = 1                         # текущее число колонок сетки
+		self._layout_cols = -1                 # колонки, с которыми последний раз раскладывали сетку
+		self._layout_count = -1                # число виджетов на последней раскладке
+		self.cell_to_wid: dict[tuple, Thumb] = {}
+		self.url_to_wid: dict[str, Thumb] = {}
+		self.files_to_copy = set()
+
+		# --- Дозагрузка ---
+		self._loading_more = False             # защита от параллельных запросов
+		self._exhausted = False                # БД вернула пустую порцию
+		self._fill_retries = 0                 # счётчик повторов проверки, пока геометрия не готова
+
+		# --- Уведомление о числе выделенных ---
+		self._sel_notify_enabled = True   # False внутри батча, чтобы не спамить сигналом
+		self._last_sel_count = 0
+
+		# --- Приложения для «Открыть в…» (ищутся в фоне через URunnable) ---
+		self._image_apps: dict[str, str] = {}
+		self._apps_task = AppsScanner(Static.IMAGE_APPS)
+		self._apps_task.sigs.finished_.connect(self._on_apps_found)
+		UThreadPool.start(self._apps_task)
+
+		# --- Таймеры ---
+		self.resize_timer = QTimer(self)
+		self.resize_timer.setSingleShot(True)
+		self.resize_timer.timeout.connect(self.rearrange)
+
+		self.date_timer = QTimer(self)
+		self.date_timer.setSingleShot(True)
+
+		# --- Ресайз и сглаживание ---
+		# settle: ресайз или прокрутка затихли, пора раскладывать и сглаживать видимые
+		self._settle_timer = QTimer(self)
+		self._settle_timer.setSingleShot(True)
+		self._settle_timer.timeout.connect(self._settle)
+		self._settle_debounce_ms = 200
+		self._smooth_signals = SmoothSignals()
+		self._smooth_signals.done.connect(self._on_smooth_ready)
+
+		# --- Вкладка прокрутки ---
+		self.scroll_wid = TransparentFrame()
+		self.setWidget(self.scroll_wid)
+		self.scroll_layout = QVBoxLayout(self.scroll_wid)
+		self.scroll_layout.setContentsMargins(0, 10, 0, 10)
+		self.scroll_layout.setSpacing(0)
+		self.scroll_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+		self.up_btn = UpBtn(self.viewport())
+		self.up_btn.scroll_to_top.connect(lambda: self.verticalScrollBar().setValue(0))
+		self.up_btn.hide()
+
+		self.grid_controls_widget = GridControlsWidget()
+		self.grid_controls_widget.open_filters_win.connect(self.open_filters_win.emit)
+		self.grid_controls_widget.load_st_grid.connect(self.load_st_grid.emit)
+		self.scroll_layout.addWidget(self.grid_controls_widget)
+		self.scroll_layout.addSpacing(10)
+
+		has_filters = any((
+			Dynamic.py_date_start,
+			Dynamic.py_date_end,
+			Dynamic.word_tags_list,
+			Dynamic.favs_tag_enabled,
+			Dynamic.no_subfolders_tag_enabled,
+			Dynamic.search_words_list,
+			Dynamic.img_search_thumb_paths
+		))
+
+		if has_filters:
+			self.scroll_layout.addWidget(USep())
+			self.scroll_layout.addSpacing(10)
+			self.tags_widget = TagsWidget()
+			self.tags_widget.open_filters_win.connect(self.open_filters_win.emit)
+			self.tags_widget.load_st_grid.connect(self.load_st_grid.emit)
+			self.tags_widget.open_img_search.connect(self.open_img_search.emit)
+			self.tags_widget.open_word_search.connect(self.open_word_search.emit)
+			self.tags_widget.clear_img_search.connect(self.clear_img_search.emit)
+			self.tags_widget.clear_word_search.connect(self.clear_word_search.emit)
+			self.scroll_layout.addWidget(self.tags_widget)
+
+		self.grid_wid = TransparentFrame()
+		self.scroll_layout.addWidget(self.grid_wid)
+		self.grid_lay = QGridLayout(self.grid_wid)
+		self.grid_lay.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+		self.rubberBand = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
+
+		self.verticalScrollBar().valueChanged.connect(self.checkScrollValue)
+
+	# --- Приложения ---
+
+	def _on_apps_found(self, apps: dict[str, str]):
+		# слот вызывается в GUI-потоке (сигнал пришёл из пула через очередь)
+		self._image_apps = apps
+
+	# --- Выделение ---
+
+	@property
+	def selected_widgets(self) -> list[Thumb]:
+		"""Список выделенных виджетов в порядке выделения (для внешнего кода)."""
+		return list(self._sel)
+
+	def _notify_selection(self):
+		"""Испускает сигнал, только если число выделенных реально изменилось."""
+		if not self._sel_notify_enabled:
+			return
+		n = len(self._sel)
+		if n != self._last_sel_count:
+			self._last_sel_count = n
+			self.selection_count_changed.emit(n)
+
+	def _bulk_selection(self, fn):
+		"""Выполняет массовое изменение выделения и испускает сигнал один раз в конце."""
+		self._sel_notify_enabled = False
+		try:
+			fn()
+		finally:
+			self._sel_notify_enabled = True
+			self._notify_selection()
+
+	def _add_sel(self, wid: Thumb):
+		if wid not in self._sel:
+			self._sel[wid] = None
+			wid.set_frame()
+			self._notify_selection()
+
+	def _remove_sel(self, wid: Thumb):
+		if wid in self._sel:
+			del self._sel[wid]
+			wid.set_no_frame()
+			self._notify_selection()
+
+	def clear_selected_widgets(self):
+		"""
+		- Убирает стиль выделенных виджетов
+		- Очищает выделение
+		"""
+		for w in self._sel:
+			w.set_no_frame()
+		self._sel.clear()
+		self._notify_selection()
+
+	def wid_to_selected_widgets(self, wid: Thumb):
+		if isinstance(wid, Thumb):
+			self._add_sel(wid)
+
+	def select_by_url(self, path: str):
+		if path in self.url_to_wid:
+			wid = self.url_to_wid.get(path)
+			self.clear_selected_widgets()
+			self.wid_to_selected_widgets(wid)
+
+	# --- Геометрия ---
+
+	def get_grid_spacing(self):
+		if JsonData.square_thumbs:
+			return 5
+		else:
+			return Static.GRID_SPACINGS[Dynamic.current_pixmap_size_index]
+
+	def get_max_columns(self):
+		spacing = self.get_grid_spacing()
+		first = next(iter(self.url_to_wid.values()), None)
+		if first is None:
+			return 1
+		self.grid_lay.activate()
+		thumb_w = first.width() + spacing
+		total_w = self.viewport().width() - spacing * 2
+		if thumb_w <= 0 or total_w <= 0:
+			return 1
+		return max(1, total_w // thumb_w)
+
+	# @Utils.timed("rearrange")
+	def rearrange(self):
+		spacing = self.get_grid_spacing()
+		self.grid_lay.setSpacing(spacing)
+		max_col = self.get_max_columns()
+		count = len(self.url_to_wid)
+
+		# раскладку переписываем только если поменялись колонки или состав сетки
+		if max_col == self._layout_cols and count == self._layout_count:
+			self._refresh_visible()
+			QTimer.singleShot(0, self._fill_if_needed)
+			return
+
+		self.grid_wid.hide()
+		self._cols = max_col
+		self.ordered = list(self.url_to_wid.values())
+		self.cell_to_wid.clear()
+		for x, thumb in enumerate(self.ordered):
+			row, col = divmod(x, max_col)
+			self.cell_to_wid[row, col] = thumb
+			thumb.idx, thumb.row, thumb.col = x, row, col
+			self.grid_lay.addWidget(thumb, row, col)
+		self._layout_cols = max_col
+		self._layout_count = count
+		self.grid_wid.show()
+		self._refresh_visible()
+		QTimer.singleShot(0, self._fill_if_needed)
+
+	# --- Ресайз и сглаживание ---
+
+	def _kick_settle(self):
+		"""Запускает таймер раскладки, если он ещё не запущен: события не сбрасывают отсчёт."""
+		if not self._settle_timer.isActive():
+			self._settle_timer.start(self._settle_debounce_ms)
+
+	def resize_thumbnails(self):
+		# слайдер: сразу меняем геометрию и ставим быстрые картинки видимым
+		self._apply_resize_fast()
+		self._kick_settle()
+
+	def _apply_resize_fast(self):
+		self.thumb_cls.calculate_size()
+		for wid in self.url_to_wid.values():
+			wid.set_text_and_size()
+		self.grid_lay.setSpacing(self.get_grid_spacing())
+		self.rearrange()
+
+	def _settle(self):
+		# ресайз или прокрутка затихли: раскладка и сглаженные картинки видимых
+		self.rearrange()
+		self._start_smooth_pass()
+
+	def _visible_widgets(self) -> list[Thumb]:
+		if not self.ordered or self._cols <= 0:
+			return []
+		row_h = self.ordered[0].height() + self.grid_lay.verticalSpacing()
+		if row_h <= 0:
+			return []
+
+		# видимая часть вьюпорта в координатах grid_wid
+		top = self.verticalScrollBar().value() - self.grid_wid.y()
+		bottom = top + self.viewport().height()
+		total_rows = (len(self.ordered) + self._cols - 1) // self._cols
+		row_from = max(0, top // row_h - 1)                # запас в одну строку сверху
+		row_to = min(total_rows - 1, bottom // row_h + 1)  # и снизу
+
+		result = []
+		for row in range(row_from, row_to + 1):
+			for col in range(self._cols):
+				wid = self.cell_to_wid.get((row, col))
+				if wid is not None:
+					result.append(wid)
+		return result
+
+	def _refresh_visible(self):
+		"""Ставит быструю картинку только видимым миниатюрам."""
+		for wid in self._visible_widgets():
+			wid.set_fast_pixmap()
+
+	def _start_smooth_pass(self):
+		self._smooth_signals.gen += 1
+		idx = Dynamic.current_pixmap_size_index
+		items = [
+			(w.data_item.rel_path, idx, w.data_item.base_qimage)
+			for w in self._visible_widgets()
+			if w.data_item.resized_qimages[idx] is None
+		]
+		if items:
+			UThreadPool.start(SmoothThumbsTask(self._smooth_signals.gen, items,
+											   self._smooth_signals))
+
+	def selected_urls(self) -> list[str]:
+		"""rel_path выделенных виджетов в порядке выделения."""
+		return [w.data_item.rel_path for w in self._sel]
+
+	def select_by_urls(self, urls: list[str]):
+		"""Выделяет указанные виджеты, предыдущее выделение сбрасывается. Один сигнал в конце."""
+		def apply():
+			self.clear_selected_widgets()
+			for url in urls:
+				wid = self.url_to_wid.get(url)
+				if wid is not None:
+					self._add_sel(wid)
+		self._bulk_selection(apply)
+
+	def _on_content_changed(self):
+		"""Хук для наследников: вызывается после добавления или удаления виджетов."""
+		pass
+
+	def _detach(self, rel_paths) -> bool:
+		"""Убирает виджеты из сетки без перестройки всей раскладки. True, если что-то удалено."""
+		targets = [self.url_to_wid[p] for p in set(rel_paths) if p in self.url_to_wid]
+		if not targets:
+			return False
+
+		self._bulk_selection(lambda: [self._remove_sel(w) for w in targets])
+		for w in targets:
+			if self.wid_under_mouse is w:
+				self.wid_under_mouse = None
+			del self.url_to_wid[w.data_item.rel_path]
+			self.grid_lay.removeWidget(w)
+			w.hide()
+			w.deleteLater()
+		return True
+
+	def remove_thumbs(self, rel_paths) -> None:
+		self.grid_wid.setUpdatesEnabled(False)
+		try:
+			if not self._detach(rel_paths):
+				return
+		finally:
+			self.grid_wid.setUpdatesEnabled(True)
+
+		self._layout_count = -1
+		self.rearrange()
+		self._on_content_changed()
+
+	def add_thumbs(self, items: list[DataItem]) -> None:
+		if not items:
+			return
+
+		self.thumb_cls = SquareThumb if JsonData.square_thumbs else Thumb
+		self.thumb_cls.calculate_size()
+
+		self.grid_wid.setUpdatesEnabled(False)
+		try:
+			# уже существующий файл заменяем новым виджетом
+			self._detach([item.rel_path for item in items])
+
+			# новые виджеты в начало словаря, порядок остальных не меняем
+			new_widgets = {}
+			for item in items:
+				wid = self.thumb_cls(item)
+				wid.set_no_frame()
+				new_widgets[item.rel_path] = wid
+			self.url_to_wid = {**new_widgets, **self.url_to_wid}
+		finally:
+			self.grid_wid.setUpdatesEnabled(True)
+
+		self._layout_count = -1
+		self.rearrange()
+		self._kick_settle()
+		self._on_content_changed()
+
+	def restore_view(self, urls: list[str], scroll: int):
+		"""Восстанавливает сетку после перестройки: раскладка, выделение, прокрутка.
+
+		Вызывать из finished_, когда виджеты уже в url_to_wid.
+		Раскладка делается сразу: иначе прокрутка и ensureWidgetVisible
+		работают со старой геометрией.
+		"""
+		self.rearrange()
+		self.grid_lay.activate()
+		self.scroll_layout.activate()
+
+		present = [u for u in urls if u in self.url_to_wid]
+		if not present:
+			self.verticalScrollBar().setValue(scroll)
+			return
+
+		self.select_by_urls(present)
+		first = self.url_to_wid[present[0]]
+		QTimer.singleShot(0, lambda: self.ensureWidgetVisible(first))
+
+	def _on_smooth_ready(self, gen: int, rel_path: str, idx: int, qimg: QImage):
+		# слот в GUI-потоке; результаты старого поколения отбрасываем
+		if gen != self._smooth_signals.gen:
+			return
+		wid = self.url_to_wid.get(rel_path)
+		if wid is None:
+			return
+		wid.data_item.resized_qimages[idx] = qimg
+		wid.apply_smooth(idx, qimg)
+
+	def clear_grid(self):
+		"""Удаляет все виджеты сетки (при полной перезагрузке)."""
+		self._smooth_signals.gen += 1   # отменяем ожидающие сглаживания старой сетки
+		for w in self.url_to_wid.values():
+			self.grid_lay.removeWidget(w)
+			w.deleteLater()
+		self.url_to_wid.clear()
+		self.cell_to_wid.clear()
+		self.ordered = []
+		self._sel.clear()
+		self.wid_under_mouse = None
+		self._cols = 1
+		self._layout_cols = -1
+		self._layout_count = -1
+		self._last_sel_count = 0
+		self.selection_count_changed.emit(0)
+
+	# --- Дозагрузка ---
+
+	# @Utils.timed("check scroll value")
+	def checkScrollValue(self, value: int):
+		self.up_btn.setVisible(value > 0)
+		self._refresh_visible()
+		self._kick_settle()
+		self._fill_if_needed()
+
+	def _content_bottom(self) -> int:
+		"""Нижняя граница сетки в координатах scroll_wid."""
+		last = self.ordered[-1]
+		return self.grid_wid.y() + last.geometry().bottom()
+
+	def _visible_bottom(self) -> int:
+		"""Нижняя граница видимой части в тех же координатах."""
+		return self.verticalScrollBar().value() + self.viewport().height()
+
+	# @Utils.timed("fill if needed")
+	def _fill_if_needed(self):
+		if self._loading_more or self._exhausted or not self.ordered:
+			self._fill_retries = 0
+			return
+
+		last = self.ordered[-1]
+
+		# геометрия ещё не готова: повторяем проверку, а не решаем по старым данным
+		if self.grid_wid.height() <= 0 or last.height() <= 0:
+			if self._fill_retries < 20:
+				self._fill_retries += 1
+				QTimer.singleShot(30, self._fill_if_needed)
+			return
+
+		self._fill_retries = 0
+		self.scroll_layout.activate()
+		self.grid_lay.activate()
+
+		if self._content_bottom() - self._visible_bottom() <= 50:
+			self._loading_more = True
+			self.load_more_thumbnails()
+
+	# --- Клавиатура ---
+
+	def _navigate(self, key):
+		"""Перемещает выделение по линейному индексу."""
+		if not self.ordered:
+			return
+		steps = {
+			Qt.Key.Key_Right: 1,
+			Qt.Key.Key_Left: -1,
+			Qt.Key.Key_Down: self._cols,
+			Qt.Key.Key_Up: -self._cols,
+		}
+		step = steps.get(key)
+		if step is None:
+			return
+
+		cur = next(reversed(self._sel)).idx if self._sel else 0
+		new_idx = min(max(cur + step, 0), len(self.ordered) - 1)
+		target = self.ordered[new_idx]
+
+		self.clear_selected_widgets()
+		self._add_sel(target)
+		self.ensureWidgetVisible(target)
+		self.wid_under_mouse = target
+
+	def keyPressEvent(self, event: QKeyEvent | None) -> None:
+		def remove_files():
+			self.remove_files.emit(
+				[i.data_item.abs_path for i in self.selected_widgets]
+			)
+
+		def open_info():
+			"""Открывает окно информации для выбранных виджетов."""
+			if self._sel:
+				self.open_info_win.emit(self.wid_under_mouse.data_item)
+
+		def select_all():
+			"""Выделяет все виджеты в сетке."""
+			self._bulk_selection(
+				lambda: [self._add_sel(w) for w in self.ordered]
+			)
+
+		def open_last_selected():
+			"""Открывает просмотр последнего выбранного виджета."""
+			if self._sel:
+				self.open_img_view.emit()
+
+		# --- Основная логика ---
+		CTRL = Qt.KeyboardModifier.ControlModifier
+		NAVI_KEYS = (
+			Qt.Key.Key_Left, Qt.Key.Key_Right,
+			Qt.Key.Key_Up, Qt.Key.Key_Down,
+		)
+
+		if event.modifiers() == CTRL and event.key() == Qt.Key.Key_Backspace:
+			if self._sel:
+				remove_files()
+		if event.modifiers() == CTRL and event.key() == Qt.Key.Key_I:
+			open_info()
+		elif event.modifiers() == CTRL and event.key() == Qt.Key.Key_A:
+			select_all()
+		elif event.modifiers() == CTRL and event.key() == Qt.Key.Key_C:
+			self.set_files_to_copy.emit(
+				[i.data_item.abs_path for i in self.selected_widgets]
+			)
+		elif event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return):
+			if not event.isAutoRepeat():
+				open_last_selected()
+		elif event.key() in NAVI_KEYS:
+			self._navigate(event.key())
+
+		super().keyPressEvent(event)
+
+	# --- Мышь ---
+
+	def get_clicked_widget(self, a0) -> None | Thumb:
+		# позиция из события, а не из QCursor.pos(): работает и для контекстного меню
+		if isinstance(a0, QMouseEvent):
+			pos = a0.globalPosition().toPoint()
+		else:
+			pos = a0.globalPos()
+		wid = QApplication.widgetAt(pos)
+		if isinstance(wid, (ThumbImgWidget, ThumbFilenameWid)):
+			return wid.parent()
+		else:
+			return None
+
+	def handle_rubber_band_selection(self, rect: QRect, ctrl: bool):
+		# один раз переводим прямоугольник резинки в координаты grid_wid
+		rect_g = QRect(self.grid_wid.mapFrom(self.viewport(), rect.topLeft()), rect.size())
+		hits = [w for w in self.ordered if rect_g.intersects(w.geometry())]
+
+		def apply():
+			if not ctrl:
+				self.clear_selected_widgets()
+			for w in hits:
+				if ctrl and w in self._sel:
+					self._remove_sel(w)
+				else:
+					self._add_sel(w)
+		self._bulk_selection(apply)
+
+	def handle_shift_click(self):
+		anchor = next(reversed(self._sel))
+		target = self.wid_under_mouse
+		lo, hi = sorted((anchor.idx, target.idx))
+		self._bulk_selection(
+			lambda: [self._add_sel(w) for w in self.ordered[lo:hi + 1]]
+		)
+
+	def handle_control_click(self):
+		w = self.wid_under_mouse
+		if w in self._sel:
+			self._remove_sel(w)
+		else:
+			self._add_sel(w)
+
+	def mouseReleaseEvent(self, a0: QMouseEvent | None) -> None:
+		if a0.button() != Qt.MouseButton.LeftButton:
+			return
+
+		if self.rubberBand.isVisible():
+			rect = QRect(self.origin_pos, a0.pos()).normalized()
+			self.rubberBand.hide()
+			self.handle_rubber_band_selection(rect, a0.modifiers() == Qt.KeyboardModifier.ControlModifier)
+			return
+
+		self.wid_under_mouse = self.get_clicked_widget(a0)
+
+		if not self.wid_under_mouse:
+			self.clear_selected_widgets()
+			return
+
+		modifiers = a0.modifiers()
+		if modifiers == Qt.KeyboardModifier.ShiftModifier and self._sel:
+			self.handle_shift_click()
+		elif modifiers == Qt.KeyboardModifier.ControlModifier:
+			self.handle_control_click()
+		else:
+			self.clear_selected_widgets()
+			self._add_sel(self.wid_under_mouse)
+
+	def position_up_btn(self):
+		vp = self.viewport()
+
+		self.up_btn.move(
+			vp.width() - self.up_btn.width() - 20,
+			vp.height() - self.up_btn.height() - 20
+		)
+
+	def resizeEvent(self, a0: QResizeEvent | None) -> None:
+		super().resizeEvent(a0)
+		self._kick_settle()
+		QTimer.singleShot(0, self.position_up_btn)
+
+	def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:
+		"""Создаёт контекстное меню для пустой области или выбранных виджетов."""
+		self.menu_ = UMenu(parent=self)
+		clicked_wid = self.get_clicked_widget(a0)
+
+		def menu_empty():
+			self.clear_selected_widgets()
+
+			# это костыль, может сломаться если мы переименуем buffer в main_win
+			if self.files_to_copy:
+				self.menu_.addSeparator()
+				paste = PasteFiles(self.menu_)
+				paste.triggered.connect(
+					lambda: self.paste_files.emit()
+				)
+				self.menu_.addAction(paste)
+				self.menu_.addSeparator()
+
+			update_grid = QAction(Lng.update_grid, self.menu_)
+			update_grid.triggered.connect(
+				lambda: self.load_st_grid.emit()
+			)
+			self.menu_.addAction(update_grid)
+
+			reload = ScanerRestart(parent=self.menu_)
+			reload.triggered.connect(
+				lambda: self.restart_scaner.emit()
+			)
+			self.menu_.addAction(reload)
+
+		def menu_widget(clicked: Thumb):
+			if not self._sel:
+				self._add_sel(clicked)
+			elif clicked not in self._sel:
+				self.clear_selected_widgets()
+				self._add_sel(clicked)
+
+			data_items = [w.data_item for w in self.selected_widgets]
+			rel_paths = [di.rel_path for di in data_items]
+			abs_paths = [di.abs_path for di in data_items]
+
+			# просмотр
+			act = OpenInView(self.menu_)
+			act.triggered.connect(
+				lambda: self.open_img_view.emit()
+			)
+			self.menu_.addAction(act)
+
+			# открыть в приложении
+			if len(rel_paths) == 1:
+				open_menu = UMenu(
+					title=f"{Lng.open_in}",
+					parent=self.menu_
+				)
+				act = QAction(Lng.open_default, open_menu)
+				act.triggered.connect(
+					lambda: self.open_in_app.emit((abs_paths, None))
+				)
+				open_menu.addAction(act)
+				open_menu.addSeparator()
+
+				# список уже найден в фоне; пока сканирование не закончилось, будет только «По умолчанию»
+				for app_path, basename in self._image_apps.items():
+					act = QAction(basename, open_menu)
+					act.triggered.connect(
+						lambda _, x=app_path: self.open_in_app.emit((abs_paths, x))
+					)
+					open_menu.addAction(act)
+
+				self.menu_.addMenu(open_menu)
+
+				self.menu_.addSeparator()
+
+				fav = SetFav(self.menu_, clicked.data_item.fav)
+				fav.triggered.connect(
+					lambda: self.set_fav.emit((clicked.data_item.rel_path, not clicked.data_item.fav))
+				)
+				self.menu_.addAction(fav)
+
+				go_to_thumb = GoToThumbnail(self.menu_)
+				go_to_thumb.triggered.connect(
+					lambda: self.go_to_thumbnail.emit(clicked.data_item.rel_path)
+				)
+				self.menu_.addAction(go_to_thumb)
+
+				# инфо
+				act = WinInfoAction(self.menu_)
+				act.triggered.connect(
+					lambda: self.open_info_win.emit(self.wid_under_mouse.data_item)
+				)
+				self.menu_.addAction(act)
+
+			self.menu_.addSeparator()
+
+			act = RevealInFinder(self.menu_, len(abs_paths))
+			act.triggered.connect(
+				lambda: self.reveal_in_finder.emit(abs_paths)
+			)
+			self.menu_.addAction(act)
+
+			if len(rel_paths) > 1:
+				collage = CollageAction(self.menu_)
+				collage.triggered.connect(
+					lambda: self.collage.emit(data_items)
+				)
+				self.menu_.addAction(collage)
+
+			update_thumb = UpdateThumbAction(self.menu_, rel_paths)
+			update_thumb.triggered.connect(
+				lambda: self.update_thumb.emit(rel_paths)
+			)
+			self.menu_.addAction(update_thumb)
+
+			self.menu_.addSeparator()
+
+			act = CopyFiles(self.menu_, abs_paths)
+			act.triggered.connect(
+				lambda: self.set_files_to_copy.emit(abs_paths)
+			)
+			self.menu_.addAction(act)
+
+			act = CopyPath(self.menu_, len(abs_paths))
+			act.triggered.connect(
+				lambda: self.copy_path.emit(abs_paths)
+			)
+			self.menu_.addAction(act)
+
+			self.menu_.addSeparator()
+
+			act = Save(self.menu_, len(abs_paths))
+			act.triggered.connect(
+				lambda: self.save_files.emit(abs_paths)
+			)
+			self.menu_.addAction(act)
+
+			act = RemoveFiles(self.menu_, len(self._sel))
+			act.triggered.connect(
+				lambda: self.remove_files.emit(abs_paths)
+			)
+			self.menu_.addAction(act)
+
+			self.menu_.addSeparator()
+
+		if not clicked_wid:
+			menu_empty()
+		else:
+			menu_widget(clicked_wid)
+
+		self.menu_.show_menu_under_cursor(a0)
+
+	def mouseDoubleClickEvent(self, a0):
+
+		def fin(wid: Thumb):
+			self.wid_to_selected_widgets(wid)
+
+		if self.wid_under_mouse:
+			self.open_img_view.emit()
+			QTimer.singleShot(150, lambda w=self.wid_under_mouse: fin(w))
+
+	def mousePressEvent(self, a0):
+		self.origin_pos = a0.pos()
+		self.wid_under_mouse = self.get_clicked_widget(a0)
+		if self.wid_under_mouse:
+			self.path_bar_update.emit(self.wid_under_mouse.data_item.abs_path)
+		else:
+			self.path_bar_update.emit(Mf.current_mf.create_abs_path(Dynamic.current_dir))
+		return super().mousePressEvent(a0)
+
+	def mouseMoveEvent(self, a0):
+		try:
+			distance = (a0.pos() - self.origin_pos).manhattanLength()
+		except AttributeError as e:
+			print("Grid mousemove attr error", e)
+			return
+
+		if distance < QApplication.startDragDistance():
+			return
+
+		def start_rubber_band():
+			self.rubberBand.setGeometry(QRect(self.origin_pos, QSize()))
+			self.rubberBand.show()
+
+		def update_rubber_band():
+			rect = QRect(self.origin_pos, a0.pos()).normalized()
+			self.rubberBand.setGeometry(rect)
+
+		def start_drag():
+			# если виджет под курсором не выделен — выделяем его
+			if self.wid_under_mouse and self.wid_under_mouse not in self._sel:
+				self.clear_selected_widgets()
+				self._add_sel(self.wid_under_mouse)
+
+			# собираем пути выбранных изображений
+			paths = []
+			avaiable_mf_path = Mf.current_mf.is_root_alive()
+			if avaiable_mf_path:
+				paths = [
+					wid.data_item.abs_path
+					for wid in self.selected_widgets
+				]
+
+			# создаём объект перетаскивания
+			drag = QDrag(self)
+			mime_data = QMimeData()
+			drag.setMimeData(mime_data)
+
+			drag.setPixmap(self.copy_files_icon)
+
+			# назначаем urls
+			mime_data.setUrls([QUrl.fromLocalFile(p) for p in paths])
+
+			if not paths:
+				drag.exec(Qt.DropAction.IgnoreAction)
+			else:
+				drag.exec(Qt.DropAction.CopyAction)
+
+		# --- Основная логика ---
+		if self.wid_under_mouse is None and not self.rubberBand.isVisible():
+			start_rubber_band()
+		elif self.rubberBand.isVisible():
+			update_rubber_band()
+		else:
+			start_drag()
+
+		return super().mouseMoveEvent(a0)
+
+
+class GridStandart(Grid):
+	upload_files = pyqtSignal(list)
+
+	def __init__(self):
+		super().__init__()
+		self.setAcceptDrops(True)
+		self._load_id = 0
+		self._tasks: dict[int, ThumbnailsLoader] = {}
+
+		# заглушка живёт поверх вьюпорта и центрируется вручную, без участия layout
+		self._empty_container = TransparentWidget(self.viewport())
+		empty_layout = QHBoxLayout(self._empty_container)
+		empty_layout.setContentsMargins(0, 0, 0, 0)
+		empty_layout.setSpacing(10)
+		self.icon_wid = QSvgWidget()
+		self.icon_wid.setFixedSize(25, 25)
+		self._empty_lbl = TransparentLabel("")
+		empty_layout.addWidget(self.icon_wid)
+		empty_layout.addWidget(self._empty_lbl)
+		self._empty_container.hide()
+
+		self.load_db_images_task(reset=True)
+
+	def is_current_dir_stopped(self) -> bool:
+		return ThumbnailsLoader.is_stopped_path(Dynamic.current_dir)
+
+	def load_more_thumbnails(self):
+		if self._exhausted:
+			self._loading_more = False
+			return
+		Dynamic.loaded_thumbs += Static.THUMBS_LOAD_LIMIT
+		self.load_db_images_task(reset=False)
+
+	def load_db_images_task(self, reset: bool = True):
+		if reset and self.is_current_dir_stopped():
+			self._load_id += 1
+			self.clear_grid()
+			self._exhausted = True
+			self._loading_more = False
+			self.show_empty_state()
+			self.finished_.emit()
+			return
+
+		self._load_id += 1
+		lid = self._load_id
+		task = ThumbnailsLoader()
+		task.sigs.finished_.connect(
+			lambda items, lid=lid, reset=reset: self._on_loaded(items, lid, reset)
+		)
+		self._tasks[lid] = task
+		UThreadPool.start(task)
+
+	def _on_loaded(self, items: list[DataItem], load_id: int, reset: bool):
+		self._tasks.pop(load_id, None)
+		if load_id != self._load_id:
+			self._loading_more = False
+			return
+		if reset:
+			self.clear_grid()
+			self._exhausted = False
+		if not items:
+			self._exhausted = True
+		self.create_thumbnails(items)
+
+	def show_empty_state(self):
+		"""Показывает заглушку по центру вьюпорта: папка в стоп-листе или нет фото."""
+		self.grid_wid.hide()
+		if self.is_current_dir_stopped():
+			self.icon_wid.load(str(Static.COLOR_ICONS / "base_folder_stop_list.svg"))
+			self._empty_lbl.setText(Lng.folder_in_ignore_list)
+		else:
+			self.icon_wid.load(str(gray("image_icon.svg")))
+			self._empty_lbl.setText(Lng.no_photo)
+		self._empty_container.adjustSize()
+		self._place_empty_state()
+		self._empty_container.show()
+
+	def _place_empty_state(self):
+		"""Центрирует заглушку во вьюпорте. Вызывается при показе и при ресайзе."""
+		vp = self.viewport()
+		w = self._empty_container
+		w.move((vp.width() - w.width()) // 2, (vp.height() - w.height()) // 2)
+
+	def resizeEvent(self, a0):
+		super().resizeEvent(a0)
+		self._place_empty_state()
+
+	def hide_empty_state(self):
+		self._empty_container.hide()
+
+	def create_thumbnails(self, db_images: list[DataItem]):
+		self.thumb_cls = SquareThumb if JsonData.square_thumbs else Thumb
+		self.thumb_cls.calculate_size()
+
+		self.grid_wid.setUpdatesEnabled(False)
+		try:
+			for data_item in db_images:
+				if data_item.rel_path in self.url_to_wid:
+					continue
+				thumbnail = self.thumb_cls(data_item)
+				thumbnail.set_no_frame()
+				self.url_to_wid[thumbnail.data_item.rel_path] = thumbnail
+		finally:
+			self.grid_wid.setUpdatesEnabled(True)
+
+		self._loading_more = False
+
+		if not self.url_to_wid:
+			self.show_empty_state()
+		else:
+			self.hide_empty_state()
+			self._kick_settle()
+		self.finished_.emit()
+
+	def _on_content_changed(self):
+		if self.url_to_wid:
+			self.hide_empty_state()
+		else:
+			self.show_empty_state()
+
+	def dragEnterEvent(self, a0):
+		a0.acceptProposedAction()
+		return super().dragEnterEvent(a0)
+
+	def dropEvent(self, a0):
+		if not a0.mimeData().hasUrls() or a0.source() is not None:
+			return
+		elif Dynamic.search_words_list:
+			return
+		elif Dynamic.current_dir in Mf.current_mf.mf_stop_list:
+			return
+
+		paths: list[str] = [
+			i.toLocalFile().rstrip(os.sep)
+			for i in a0.mimeData().urls()
+			if os.path.isfile(i.toLocalFile())
+		]
+
+		if paths:
+			self.upload_files.emit(paths)
+		return super().dropEvent(a0)

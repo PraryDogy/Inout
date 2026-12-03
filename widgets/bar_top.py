@@ -1,0 +1,239 @@
+
+from PyQt6.QtCore import QByteArray, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QIcon, QKeyEvent
+from PyQt6.QtSvgWidgets import QSvgWidget
+from PyQt6.QtWidgets import QHBoxLayout
+
+from cfg import Dynamic, Static
+from system.icon_cache import gray, register
+from system.items import Mf
+from system.lang import Lng
+from system.utils import Utils
+
+from ._base_widgets import (SvgBg, TitleBar, TransparentFrame,
+                            TransparentLabel, TransparentWidget, ULineEdit,
+                            UMenu, UPushButton)
+from .win_servers import ServersWin
+from .win_text_search import WinTextSearch
+from system.themes import TreeTheme
+
+class SearchWidLineEdit(ULineEdit):
+	reload_thumbnails = pyqtSignal()
+	ww = 162
+
+	def __init__(self):
+		super().__init__()
+		self.setMinimumWidth(self.ww)
+		self.setMaximumWidth(self.ww * 2)
+
+		self.textChanged.connect(self.create_search)
+		self.cleared.connect(self.clear_search)
+
+		self.left_btn = QSvgWidget(str(gray("text_edit.svg")))
+		self.left_btn.setParent(self)
+		self.left_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+		self.left_btn.setFixedSize(13, 13)
+		self.left_btn.mouseReleaseEvent = lambda e: self.open_win_text_search()
+		self.left_btn.show()
+
+		register(self.left_btn, "text_edit.svg")
+
+		self.update_buttons_position()
+
+	def open_win_text_search(self):
+		text = ", ".join(Dynamic.search_words_list)
+		self.win_text_search = WinTextSearch()
+		self.win_text_search.ok_clicked.connect(self.win_text_search_cmd)
+		self.win_text_search.reset_clicked.connect(self.clear_search)
+		self.win_text_search.center_to_parent(self.window())
+		self.win_text_search.show()
+
+	def update_placeholder(self):
+		self.setPlaceholderText(
+			Lng.search_in.format(mf_alias=Mf.current_mf.mf_alias)
+		)
+
+	def win_text_search_cmd(self, text: str):
+		if text:
+			self.setText(text)
+			self.create_search(text)
+			self.delayed_search()
+		else:
+			self.clear_search()
+
+	def resizeEvent(self, event):
+		super().resizeEvent(event)
+		self.update_buttons_position()
+
+	def update_buttons_position(self):
+		offset = 7
+		left_y = (self.height() - self.left_btn.height()) // 2
+		self.left_btn.move(offset, left_y)
+
+	def create_search(self, new_text: str):
+		Dynamic.search_words_list = [
+			word for item in new_text.split(",") if (word := item.strip())
+		]
+
+	def delayed_search(self):
+		self.reload_thumbnails.emit()
+
+	def clear_search(self):
+		self.clear()
+		Dynamic.search_words_list.clear()
+		Dynamic.loaded_thumbs = 0
+		self.reload_thumbnails.emit()
+
+	def keyPressEvent(self, event: QKeyEvent | None):
+		if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
+			self.delayed_search()
+		elif event.key() == Qt.Key.Key_Escape:
+			self.clearFocus()
+		super().keyPressEvent(event)
+
+
+class CatalogWidget(TransparentWidget):
+	mf_open = pyqtSignal(Mf)
+	mf_new = pyqtSignal()
+
+	def __init__(self):
+		super().__init__()
+		self.image_folder_icon = QIcon(str(Static.COLOR_ICONS / "image_folder.svg"))
+		self.new_folder_icon = QIcon(str(Static.COLOR_ICONS / "new_folder.svg"))
+
+		self.h_lay = QHBoxLayout(self)
+		self.h_lay.setContentsMargins(0, 0, 0, 0)
+		self.h_lay.setSpacing(0)
+
+		self.title = TransparentLabel(Lng.catalog)
+		self.title.set_style("gray", "regular", "regular")
+		self.h_lay.addWidget(self.title)
+
+		self.h_lay.addSpacing(10)
+
+		self.button = UPushButton("")
+		self.button.setFixedWidth(110)
+		self.button.setIconSize(QSize(15, 15))
+		self.button.setIcon(self.image_folder_icon)
+		self.h_lay.addWidget(self.button)
+
+		self.button_menu = UMenu(parent=self)
+		self.button_menu.setMaximumWidth(200)
+		self.button.setMenu(self.button_menu)
+
+		self.rebuild_menu()
+
+	def rebuild_menu(self):
+		"""Пересобирает меню из Mf.items: каталоги могли добавиться или удалиться."""
+		self.button_menu.clear()
+
+		for i in Mf.items:
+			action = QAction(i.mf_alias, self.button_menu)
+			action.setIcon(self.image_folder_icon)
+			action.setIconVisibleInMenu(True)
+			action.triggered.connect(
+				lambda e, mf=i: self.mf_open_cmd(mf)
+			)
+			self.button_menu.addAction(action)
+
+		self.button_menu.addSeparator()
+
+		new_folder_action = QAction(Lng.new_catalog, self.button_menu)
+		new_folder_action.setIcon(self.new_folder_icon)
+		new_folder_action.setIconVisibleInMenu(True)
+		new_folder_action.triggered.connect(self.mf_new_cmd)
+		self.button_menu.addAction(new_folder_action)
+
+		# текст кнопки показывает текущий каталог
+		self.catalog_btn_text(Mf.current_mf.mf_alias)
+
+	def mf_new_cmd(self):
+		self.mf_new.emit()
+
+	def mf_open_cmd(self, mf: Mf):
+		self.catalog_btn_text(mf.mf_alias)
+		self.mf_open.emit(mf)
+
+	def catalog_btn_text(self, text: str):
+		metrics = self.button.fontMetrics()
+		# запас под иконку, стрелку меню и внутренние отступы кнопки
+		available = self.button.width() - 60
+		shown = metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, max(available, 20))
+		self.button.setText(shown)
+		self.button.setToolTip(text)
+
+
+class BarTop(TransparentFrame):
+	open_settings_win = pyqtSignal()
+	open_img_search_win = pyqtSignal()
+	start_text_search = pyqtSignal()
+	mf_open = pyqtSignal(Mf)
+	mf_new = pyqtSignal()
+
+	def __init__(self):
+		super().__init__()
+
+		self.h_layout = QHBoxLayout(self)
+		# маргины настроим в главном окне
+		self.h_layout.setContentsMargins(0, 0, 0, 0)
+		self.h_layout.setSpacing(0)
+
+		self.catalog_widget = CatalogWidget()
+		self.catalog_widget.mf_open.connect(self.mf_open.emit)
+		self.catalog_widget.mf_new.connect(self.mf_new.emit)
+		self.h_layout.addWidget(self.catalog_widget)
+
+		self.h_layout.addStretch()
+
+		# --- Кнопка поиска по картинке ---
+		self.img_search_btn = SvgBg(gray("camera.svg"), 28, 14)
+		self.img_search_btn.clicked_.connect(self.open_img_search_win.emit)
+		self.h_layout.addWidget(self.img_search_btn)
+
+		register(self.img_search_btn.svg_widget, "camera.svg")
+
+		self.h_layout.addSpacing(5)
+
+		# --- Виджет поиска ---
+		self.search_wid = SearchWidLineEdit()
+		self.search_wid.reload_thumbnails.connect(self.start_text_search.emit)
+		self.h_layout.addWidget(self.search_wid)
+
+		# мы добавляем пустышку по длине виджета кнопок окна,
+		# чтобы был истинный центр
+		self.h_layout.addSpacing(TitleBar.TRAFFIC_LIGHT_WIDTH)
+
+		self.h_layout.addStretch(0)
+
+		# --- Кнопка подключения к серверам ---
+		self.connect_btn = SvgBg(gray("connections.svg"), 28, 14)
+		self.connect_btn.clicked_.connect(self.open_server_window)
+		self.h_layout.addWidget(self.connect_btn)
+
+		register(self.connect_btn.svg_widget, "connections.svg")
+
+		self.h_layout.addSpacing(5)
+
+		# --- Кнопка настроек ---
+		self.settings_btn = SvgBg(gray("settings.svg"), 28, 14)
+		self.settings_btn.clicked_.connect(self.open_settings_win.emit)
+		self.h_layout.addWidget(self.settings_btn)
+
+		register(self.settings_btn.svg_widget, "settings.svg")
+
+		self.setFixedHeight(30)
+		for i in (self.img_search_btn, self.connect_btn, self.settings_btn):
+			i.setFixedSize(self.height() - 2, self.height() - 2)
+		self.search_wid.setFixedHeight(self.height() - 2)
+
+	def mouseReleaseEvent(self, a0):
+		self.setFocus()
+		return super().mouseReleaseEvent(a0)
+
+	def open_server_window(self):
+		self.server_win = ServersWin()
+		self.server_win.center_to_parent(self.window())
+		self.server_win.show()
+
+	def reload_catalog_menu(self):
+		self.catalog_widget.rebuild_menu()
