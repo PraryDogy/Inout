@@ -77,7 +77,8 @@ class JsonData:
             "app_ver": cls.app_ver,
             "lng_index": cls.lng_index,
             "theme": cls.theme,
-            "user_index": cls.user_index
+            "user_index": cls.user_index,
+            "time_format": cls.time_format,
         }
     
     @classmethod

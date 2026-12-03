@@ -135,6 +135,10 @@ class NewUserWin(UMainWindow):
 
         JsonData.user_index = new_id
         self.user_created.emit(new_id)
+
+        JsonData.user_index = new_id
+        JsonData.write_json_data()
+        self.user_created.emit(new_id)
         self.close()
 
     def keyPressEvent(self, event):
