@@ -39,9 +39,8 @@ class Themes:
 
 
 class Static:
-    APP_VERSION = 6.7
-    APP_NAME = "Collections"
-    THUMBS_LOAD_LIMIT = 100
+    APP_VERSION = 1.0
+    APP_NAME = "Inout"
     
     # 1. Базовая папка приложения (сразу делаем объектом Path)
     APP_DATA_DIR = Path(os.path.expanduser("~")) / "Library" / "Application Support" / APP_NAME
@@ -49,14 +48,6 @@ class Static:
     # 2. Файлы и папки внутри APP_DATA_DIR (используем оператор /)
     CFG_JSON = APP_DATA_DIR / "cfg.json"
     DB_FILE = APP_DATA_DIR / "db.db"
-    HASHDIR = APP_DATA_DIR / "hashdir"
-    MF_JSON = APP_DATA_DIR / "mf.json"
-    FILTERS_JSON = APP_DATA_DIR / "filters.json"
-    SERVERS_JSON = APP_DATA_DIR / "servers.json"
-
-    # 3. Ресурсы самого приложения (относительные пути)
-    SCRIPTS = RES / "scripts"
-    SCRIPTS_REVEAL_FILES = SCRIPTS / "reveal_files.scpt"
 
     ICONS = RES / "icons"
 
@@ -70,71 +61,14 @@ class Static:
     GRAY_ICONS = ICONS / "gray"
     COLOR_ICONS = ICONS / "color"
 
-    FILES = RES / "files"
-    MIUZ_ZIP = FILES / "miuz.zip"
-
-
-    # максимально возможный размер миниатюры в HASHDIR
-    THUMB_MAX_SIZE = 350
-    # Фиксированный размер Thumb
-    THUMB_WIDTHS = (65, 80, 135, 180)
-    # дополнительная широта для разной размерности сетки
-    # при очень маленьких thumbs текста мало, для этого доп пространство
-    THUMB_OFFSETS = (20, 10, 0, 0)
-    GRID_SPACINGS = (1, 2, 5, 5)
-
-    IMAGE_APPS = [
-        "preview",
-        "photos",
-        "photoshop",
-        "lightroom",
-        "affinity photo",
-        "pixelmator",
-        "gimp",
-        "capture one",
-        "dxo photolab",
-        "luminar neo",
-        "sketch",
-        "graphicconverter",
-        "imageoptim",
-        "snapheal",
-        "photoscape",
-        "preview",
-        "просмотр"
-    ]
-    DEFAULT_FILTERS = [
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".tiff",
-        ".tif",
-        ".psd",
-        ".psb"
-    ]
-
-    DPR = 2
-
 
 class Dynamic:
-    py_date_start: datetime = None
-    py_date_end: datetime = None
-    loaded_thumbs: int = 0
-    current_pixmap_size_index: int = 2
-    current_dir: str = os.sep
-    sort_by_mod_enabled: bool = True
-    word_tags_list: list[str] = []
-    favs_tag_enabled: bool = False
-    no_subfolders_tag_enabled: bool = False
-    img_search_thumb_paths: set[str] = set()
-    search_words_list: list[str] = []
+    pass
 
 class JsonData:
     app_ver = Static.APP_VERSION
     lng_index = 0
     theme = Themes.theme_auto
-    scaner_minutes = 20
-    hide_digits_mf_lst = []
-    square_thumbs = False
 
     @classmethod
     def get_data(cls):
