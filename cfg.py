@@ -69,6 +69,7 @@ class JsonData:
     lng_index = 0
     theme = Themes.theme_auto
     user_index = None
+    time_format = 24
 
     @classmethod
     def get_data(cls):
