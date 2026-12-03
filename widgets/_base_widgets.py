@@ -1,14 +1,12 @@
 import math
-import os
 from pathlib import Path
 from typing import Literal
 
-from PyQt6.QtCore import (QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer,
-                          pyqtSignal)
+from PyQt6.QtCore import (QEvent, QPoint, QRect, QRectF, QSize, Qt, pyqtSignal)
 from PyQt6.QtGui import (QAction, QCloseEvent, QColor, QContextMenuEvent,
                          QFontMetrics, QIcon, QPainter, QPainterPath, QPalette)
 from PyQt6.QtSvgWidgets import QSvgWidget
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QFrame,
                              QGroupBox, QHBoxLayout, QLabel, QLayout,
                              QLineEdit, QListWidget, QListWidgetItem,
                              QMainWindow, QMenu, QPushButton, QScrollArea,
@@ -19,7 +17,6 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame,
 
 from cfg import Static
 from system.icon_cache import gray
-from system.items import Mf, RootProbe
 from system.lang import Lng
 from system.themes import ThemeChanger
 
