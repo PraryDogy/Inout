@@ -8,21 +8,20 @@ from PyQt6.QtCore import (QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer,
 from PyQt6.QtGui import (QAction, QCloseEvent, QColor, QContextMenuEvent,
                          QFontMetrics, QIcon, QPainter, QPainterPath, QPalette)
 from PyQt6.QtSvgWidgets import QSvgWidget
-from PyQt6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGroupBox,
-                             QHBoxLayout, QLabel, QLayout, QLineEdit,
-                             QListWidget, QListWidgetItem, QMainWindow, QMenu,
-                             QPushButton, QScrollArea, QSizePolicy, QSlider,
-                             QSpinBox, QStyle, QStyledItemDelegate,
-                             QStyleOptionViewItem, QTableWidget, QTextEdit,
-                             QTreeView, QTreeWidget, QTreeWidgetItem,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame,
+                             QGroupBox, QHBoxLayout, QLabel, QLayout,
+                             QLineEdit, QListWidget, QListWidgetItem,
+                             QMainWindow, QMenu, QPushButton, QScrollArea,
+                             QSizePolicy, QSlider, QSpinBox, QStyle,
+                             QStyledItemDelegate, QStyleOptionViewItem,
+                             QTableWidget, QTextEdit, QTreeView, QTreeWidget,
+                             QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from cfg import Static
 from system.icon_cache import gray
 from system.items import Mf, RootProbe
 from system.lang import Lng
 from system.themes import ThemeChanger
-from system.utils import Utils
 
 
 class TransparentButton(QPushButton):
@@ -64,13 +63,12 @@ class UTableWidget(QTableWidget):
 
 
 class TextMixin:
-	"""Общее поведение текстовых виджетов: стиль, выделение, копирование, меню."""
+	"""Общее поведение текстовых виджетов: стиль, текст только для чтения."""
 	sym_line_feed = "\u000a"
 	sym_paragraph_sep = "\u2029"
 
 	def _init_text_mixin(self, text: str):
 		self._original_text = text or ""
-		self._context_menu_enabled = False
 
 	# --- Стиль ---
 
@@ -90,35 +88,12 @@ class TextMixin:
 	def set_state(self: QLabel | QTextEdit, state: str):
 		self.setProperty("state", state)
 
-	def set_context_menu(self, enabled: bool):
-		self._context_menu_enabled = enabled
+	# --- Только для чтения ---
 
-	# --- Выделение и меню ---
-
-	def set_selectable(self: QLabel | QTextEdit, enabled: bool):
-		self._selectable = enabled
-
-		flags = (
-			Qt.TextInteractionFlag.TextSelectableByMouse
-			if enabled else Qt.TextInteractionFlag.NoTextInteraction
-		)
-		self.setTextInteractionFlags(flags)
-
-		cursor = Qt.CursorShape.IBeamCursor if enabled else Qt.CursorShape.ArrowCursor
-		self.setCursor(cursor)
-
+	def _apply_read_only(self: QLabel | QTextEdit):
 		if isinstance(self, QTextEdit):
-			self.viewport().setCursor(cursor)
-
-		self.setAttribute(
-			Qt.WidgetAttribute.WA_TransparentForMouseEvents,
-			not enabled
-		)
-
-		self.set_context_menu(enabled)
-
-	def set_context_menu(self, enabled: bool):
-		self._context_menu_enabled = enabled
+			self.setReadOnly(True)
+		self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
 	@staticmethod
 	def _clean(s: str) -> str:
@@ -127,34 +102,44 @@ class TextMixin:
 	def _selected_text(self) -> str:
 		raise NotImplementedError
 
-	def _menu_copy_text(self: QLabel | QTextEdit, full_text: str) -> str:
-		return self._clean(self._selected_text()) or full_text
 
-	def contextMenuEvent(self: QLabel | QTextEdit , ev: QContextMenuEvent):
-		if not self._context_menu_enabled:
-			return super().contextMenuEvent(ev)
+class TextMixin:
+	"""Общее поведение текстовых виджетов: стиль, текст только для чтения."""
 
-		full_text = self._clean(self._original_text)
-		copy_text = self._menu_copy_text(full_text)
+	def _init_text_mixin(self, text: str):
+		self._original_text = text or ""
 
-		menu = UMenu(parent=self)
+	# --- Стиль ---
 
-		copy_action = QAction(Lng.copy, menu)
-		copy_action.triggered.connect(lambda: Utils.pyqt_copy_text(copy_text))
-		menu.addAction(copy_action)
+	def set_style(
+			self: QLabel | QTextEdit,
+			color: Literal["regular", "gray"],
+			size: Literal["regular", "small", "big"],
+			weight: Literal["regular", "bold"]
+	):
+		for k, v in {"state": color, "text_size": size, "text_weight": weight}.items():
+			self.setProperty(k, v)
+		self.style().unpolish(self)
+		self.style().polish(self)
+		self.updateGeometry()
+		self.update()
 
-		if os.path.isfile(full_text) or os.path.isdir(full_text):
-			reveal_action = QAction(Lng.reveal_in_finder, menu)
-			reveal_action.triggered.connect(lambda: Utils.macos_reveal_files([full_text]))
-			menu.addAction(reveal_action)
+	def set_state(self: QLabel | QTextEdit, state: str):
+		self.setProperty("state", state)
 
-		menu.show_menu_under_cursor(ev)
+	# --- Только для чтения ---
+
+	def _apply_read_only(self: QLabel | QTextEdit):
+		if isinstance(self, QTextEdit):
+			self.setReadOnly(True)
+		self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
 
 class TransparentLabel(TextMixin, QLabel):
 	def __init__(self, text: str = "", parent=None):
 		super().__init__(parent)
 		self._init_text_mixin("")
+		self._apply_read_only()
 		self._elide_enabled = False
 		self._auto_tooltip = False
 		self._base_policy = self.sizePolicy()
@@ -167,13 +152,6 @@ class TransparentLabel(TextMixin, QLabel):
 
 	def setWordWrap(self, on: bool):
 		raise RuntimeError("TransparentLabel однострочный, для переноса используйте WrapLabel")
-
-	def _selected_text(self) -> str:
-		return self.selectedText()
-
-	def _menu_copy_text(self, full_text: str) -> str:
-		# при элидинге выделение относится к обрезанной строке, копируем исходный текст
-		return full_text if self._elide_enabled else super()._menu_copy_text(full_text)
 
 	def _update_text(self):
 		shown = self.get_elided_text() if self._elide_enabled else self._original_text
@@ -239,8 +217,7 @@ class WrapLabel(TextMixin, QTextEdit):
 	def __init__(self, parent: TransparentWidget, text: str):
 		super().__init__(text, parent)
 		self._init_text_mixin(text)
-		self.set_selectable(False)
-		self.setReadOnly(True)
+		self._apply_read_only()
 		self.setFrameShape(QFrame.Shape.NoFrame)
 		self.setContentsMargins(0, 0, 0, 0)
 		self.setViewportMargins(0, 0, 0, 0)
@@ -333,6 +310,8 @@ class UMenu(TransparentMenu):
 			super().mouseReleaseEvent(a0)
 
 
+
+
 class ULineEdit(TransparentLineEdit):
 	cleared = pyqtSignal()   # испускается после очистки кнопкой
 
@@ -367,23 +346,33 @@ class ULineEdit(TransparentLineEdit):
 		super().resizeEvent(event)
 		self.update_clear_btn_position()
 
+	@staticmethod
+	def _clipboard():
+		return QApplication.clipboard()
+
 	def cut_selection(self, *args):
 		text = self.selectedText()
-		Utils.pyqt_copy_text(text)
+		if not text:
+			return
+		self._clipboard().setText(text)
+		self.removeSelectedText()
 
-		new_text = self.text().replace(text, "")
-		self.setText(new_text)
+	def copy_selection(self, *args):
+		text = self.selectedText()
+		if text:
+			self._clipboard().setText(text)
 
 	def paste_text(self, *args):
-		text = Utils.pyqt_paste_text()
-		self.insert(text)
+		text = self._clipboard().text()
+		if text:
+			self.insert(text)
 
 	def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:
 		self.menu_ = UMenu(parent=self)
 
 		actions = [
 			(Lng.cut, self.cut_selection),
-			(Lng.copy, lambda: Utils.pyqt_copy_text(self.selectedText())),
+			(Lng.copy, self.copy_selection),
 			(Lng.paste, self.paste_text),
 		]
 
@@ -399,21 +388,27 @@ class UTextEdit(TransparentTextEdit):
 	def __init__(self):
 		super().__init__()
 
-	def copy_selection(self):
-		cur = self.textCursor()
-		text = cur.selectedText().strip()
-		Utils.pyqt_copy_text(text)
+	@staticmethod
+	def _clipboard():
+		return QApplication.clipboard()
 
-	def cut_selection(self):
+	def copy_selection(self, *args):
+		text = self.textCursor().selectedText().strip()
+		if text:
+			self._clipboard().setText(text)
+
+	def cut_selection(self, *args):
 		cur = self.textCursor()
 		text = cur.selectedText().strip()
-		Utils.pyqt_copy_text(text)
+		if not text:
+			return
+		self._clipboard().setText(text)
 		cur.removeSelectedText()
 
-	def paste_text(self):
-		text = Utils.pyqt_paste_text()
-		new_text = self.toPlainText() + text
-		self.setPlainText(new_text)
+	def paste_text(self, *args):
+		text = self._clipboard().text()
+		if text:
+			self.textCursor().insertText(text)
 
 	def contextMenuEvent(self, a0: QContextMenuEvent | None) -> None:
 		menu_ = UMenu(parent=self)
@@ -1314,255 +1309,3 @@ class SvgBg(TransparentLabel):
 				self.clicked_.emit()
 			self._set_style_state("base")
 		super().mouseReleaseEvent(event)
-
-
-class ChoosePathWidget(TransparentFrame):
-	def __init__(self, parent=None):
-		super().__init__(parent)
-		# мышь проходит сквозь строку к MfPathWidget
-		self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-		lay = QHBoxLayout(self)
-		lay.setContentsMargins(0, 0, 10, 0)
-		lay.setSpacing(10)
-
-		# полоска статуса слева, цвет задаётся через QSS по свойству state
-		self.accent = TransparentFrame()
-		self.accent.setFixedWidth(8)
-		self.accent.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-		self.accent.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-		lay.addWidget(self.accent)
-
-		text_wrapper = TransparentWidget()
-		text_wrapper.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-		lay.addWidget(text_wrapper, 1)
-		text_lay = QVBoxLayout(text_wrapper)
-		text_lay.setContentsMargins(0, 5, 0, 5)
-		text_lay.setSpacing(0)
-
-		self.status_label = TransparentLabel("")
-		self.status_label.set_style("regular", "regular", "bold")
-		self.status_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-		text_lay.addWidget(self.status_label)
-
-		self.path_label = TransparentLabel("")
-		self.path_label.set_style("regular", "regular", "regular")
-		self.path_label.set_elide(True)
-		self.path_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-		text_lay.addWidget(self.path_label)
-
-		self.set_state("warn")
-
-	def set_hovered(self, value: bool):
-		"""Вызывается из MfPathWidget: наведение на весь блок, а не на строку."""
-		new_value = "true" if value else "false"
-		if self.property("hovered") == new_value:
-			return
-		self.setProperty("hovered", new_value)
-		for w in (self, self.status_label, self.path_label):
-			w.style().unpolish(w)
-			w.style().polish(w)
-		self.update()
-
-	def set_state(self, state: str):
-		"""state: 'ok' или 'warn'. Меняет цвет полоски через QSS."""
-		if self.property("state") == state:
-			return
-		self.setProperty("state", state)
-		self.accent.setProperty("state", state)
-		for w in (self, self.accent):
-			w.style().unpolish(w)
-			w.style().polish(w)
-		self.update()
-
-	def set_bad(self):
-		self.status_label.setText(Lng.no_catalog_path)
-		self.status_label.set_state("warn")
-		self.path_label.setText(Lng.press_choose_catalog)
-		self.set_state("warn")
-
-	def set_good(self, path: str, lng: str):
-		self.status_label.setText(lng)
-		self.status_label.set_state("ok")
-		self.path_label.setText(path)
-		self.set_state("ok")
-
-
-class PathFoundOverlay(TransparentFrame):
-	"""Временная плашка поверх карточки пути: «Каталог найден»."""
-	SHOW_MS = 1500
-
-	def __init__(self, parent: QWidget):
-		super().__init__(parent)
-		self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-
-		lay = QVBoxLayout(self)
-		lay.setContentsMargins(0, 0, 0, 0)
-		lay.setSpacing(6)
-		lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-		icon = QSvgWidget(str(Static.COLOR_ICONS / "green_checkmark.svg"))
-		icon.setFixedSize(24, 24)
-		icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-		lay.addWidget(icon, alignment=Qt.AlignmentFlag.AlignCenter)
-
-		text = TransparentLabel(Lng.ok_catalog_path)
-		text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-		text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-		lay.addWidget(text)
-
-		self._timer = QTimer(self)
-		self._timer.setSingleShot(True)
-		self._timer.timeout.connect(self.hide)
-		self.hide()
-
-	def show_for(self):
-		self.raise_()
-		self.show()
-		self._timer.start(self.SHOW_MS)
-
-	# клики не уходят в карточку, пока плашка видна
-	def mousePressEvent(self, e):
-		e.accept()
-
-	def mouseReleaseEvent(self, e):
-		e.accept()
-
-
-
-class MfPathWidget(ArrowActionWidget):
-	changed = pyqtSignal()
-	user_busy = pyqtSignal(bool)
-
-	def __init__(self, mf: Mf = None):
-		super().__init__(
-			title=Lng.catalog_folder,
-			description=Lng.catalog_path_descr,
-			icon=gray("folder.svg"),
-		)
-		self.setAcceptDrops(True)
-		self.mf = mf
-		self.draft_mf_path = mf.mf_path if mf else None
-
-		self.found_overlay = PathFoundOverlay(self)
-
-		self.status = ChoosePathWidget()
-		self.text_lay.addWidget(self.status)
-
-		self.update_ui()
-
-	def mouseReleaseEvent(self, event):
-		if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
-			self.dialog_dir()
-		super().mouseReleaseEvent(event)
-
-	def enterEvent(self, a0):
-		super().enterEvent(a0)
-		self.status.set_hovered(True)
-
-	def leaveEvent(self, a0):
-		super().leaveEvent(a0)
-		self.status.set_hovered(False)
-
-	def _path_exists(self) -> bool:
-		return bool(self.draft_mf_path) and RootProbe.is_available(self.draft_mf_path)
-
-	def update_ui(self):
-		if self._path_exists():
-			self.setToolTip(self.draft_mf_path)
-			self.status.set_good(self.draft_mf_path, lng=Lng.ok_catalog_path)
-		else:
-			self.setToolTip(Lng.find_catalog)
-			self.status.set_bad()
-
-	def update_path(self, new_path: str):
-		"""Единый метод обновления пути из любых событий"""
-		self.draft_mf_path = new_path.rstrip(os.sep)
-		self.changed.emit()
-		self.update_ui()
-		if self._path_exists():
-			self.found_overlay.show_for()
-
-	def set_path(self, path: str | None):
-		"""Восстанавливает путь без сигнала changed (не считается изменением пользователя)"""
-		self.draft_mf_path = path.rstrip(os.sep) if path else None
-		self.update_ui()
-
-	def validate_and_show_win(self):
-		if not self._path_exists():
-			self.allert = AllertWin(Lng.select_catalog_path, "blue", "yellow")
-			self.allert.center_to_parent(self.window())
-			self.allert.show()
-			return None
-		return self.draft_mf_path
-
-	def dialog_dir(self):
-		if not self.draft_mf_path:
-			directory = os.path.expanduser("~/Downloads")
-		else:
-			directory = self.draft_mf_path
-		self.user_busy.emit(True)
-		try:
-			self.dialog = QFileDialog(directory=directory)
-			url = self.dialog.getExistingDirectory()
-		finally:
-			self.user_busy.emit(False)
-		if url and os.path.isdir(url):
-			self.update_path(url)
-
-	def dropEvent(self, a0):
-		if a0.mimeData().hasUrls():
-			url = a0.mimeData().urls()[0].toLocalFile()
-			if url and os.path.isdir(url):
-				self.update_path(url)
-		return super().dropEvent(a0)
-
-	def dragEnterEvent(self, a0):
-		if a0.mimeData().hasUrls():
-			a0.accept()
-		return super().dragEnterEvent(a0)
-
-	def resizeEvent(self, a0):
-		super().resizeEvent(a0)
-		self.found_overlay.setGeometry(self.rect())
-
-
-class SaveChangesWidget(TransparentWidget):
-	save_clicked = pyqtSignal()
-	cancel_clicked = pyqtSignal()
-	new_catalog_clicked = pyqtSignal()
-
-	def __init__(self):
-		super().__init__()
-		self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-		self.h_lay = QHBoxLayout(self)
-		self.h_lay.setContentsMargins(0, 0, 0, 0)
-		self.h_lay.setSpacing(5)
-
-		self.h_lay.addStretch()
-
-		self.attention_icon = TagWidget(Lng.unsaved_changes, gray("attention.svg"), max_text_width=210)
-		self.attention_icon.set_qss_style(self.attention_icon.qss_yellow)
-		self.h_lay.addWidget(self.attention_icon)
-
-		self.h_lay.addSpacing(5)
-
-		self.cancel_button = UPushButton(Lng.close)
-		self.cancel_button.clicked.connect(self.cancel_clicked.emit)
-		self.h_lay.addWidget(self.cancel_button)
-
-		self.save_button = ActiveButton(Lng.save_changes_text)
-		self.save_button.clicked.connect(self.save_clicked.emit)
-		self.h_lay.addWidget(self.save_button)
-
-		self.hide_warning()
-
-	def show_warning(self):
-		self.attention_icon.show()
-
-	def hide_warning(self):
-		self.attention_icon.hide()
-
-	def add_left_button(self, widget: UPushButton):
-		self.h_lay.insertWidget(0, widget)
