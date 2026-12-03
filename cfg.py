@@ -68,6 +68,7 @@ class JsonData:
     app_ver = Static.APP_VERSION
     lng_index = 0
     theme = Themes.theme_auto
+    user_index = None
 
     @classmethod
     def get_data(cls):
@@ -75,6 +76,7 @@ class JsonData:
             "app_ver": cls.app_ver,
             "lng_index": cls.lng_index,
             "theme": cls.theme,
+            "user_index": cls.user_index
         }
     
     @classmethod
