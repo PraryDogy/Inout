@@ -33,7 +33,7 @@ def load_user(user_index: int):
 
 
 class LeftMenu(TransparentWidget):
-    def __init__(self, parent, user_index: int = None):
+    def __init__(self, parent, user_index: int | None):
         super().__init__(parent)
         self.user = load_user(user_index)
 
