@@ -1,7 +1,9 @@
 from ._base_widgets import TransparentWidget, UMenu, UPushButton
 from system.database import Dbase, Users
 import sqlalchemy
-
+from PyQt6.QtWidgets import QVBoxLayout
+from system.lang import Lng
+from PyQt6.QtCore import Qt
 
 # нет пользователя: все левое меню пустое кроме кнопки
 # по центру "новый пользователь". справа в гл окне будет таблица с текущим
@@ -25,7 +27,7 @@ import sqlalchemy
 def load_user(user_index: int):
     with Dbase.main_engine.connect() as conn:
         stmt = sqlalchemy.select(Users.table)
-        stmt = stmt.where(Users.user_index==user_index)
+        stmt = stmt.where(Users.id==user_index)
         return conn.execute(stmt).scalar()
 
 
@@ -35,13 +37,19 @@ class LeftMenu(TransparentWidget):
         super().__init__(parent)
         self.user = load_user(user_index)
 
+        self.v_lay = QVBoxLayout(self)
+        self.v_lay.setContentsMargins(5, 5, 5, 5)
+        self.v_lay.setSpacing(5)
+
+
         if self.user:
             self.init_user()
         else:
             self.init_no_user()
 
     def init_no_user(self):
-        ...
+        self.new_user_btn = UPushButton(Lng.new_user)
+        self.v_lay.addWidget(self.new_user_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
     def init_user(self):
-        user_index, name, shift_start, shift_end = self.user
+        id_, name, shift_start, shift_end = self.user

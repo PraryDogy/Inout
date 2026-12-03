@@ -113,8 +113,6 @@ class App(QApplication):
 		# язык
 		Lng.init_lang(JsonData.lng_index)
 
-		Static.MF_JSON.touch(exist_ok=True)
-
 		Dbase.init()
 		ThemeChanger.init()
 		self.create_app()

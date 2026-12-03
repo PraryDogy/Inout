@@ -7,3 +7,8 @@ class Lng:
 		for key, value in vars(cls).copy().items():
 			if isinstance(value, tuple):
 				setattr(cls, key, value[lng_index])
+
+	new_user = (
+		"Новый пользователь",
+		"New user"
+	)
