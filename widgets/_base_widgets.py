@@ -519,6 +519,33 @@ class USpinBox(QSpinBox):
         return super().enterEvent(event)
 
 
+from PyQt6.QtCore import QTime
+from PyQt6.QtWidgets import QTimeEdit
+
+
+class UTimeEdit(QTimeEdit):
+    """Ввод времени по секциям: часы и минуты, только цифры."""
+
+    def __init__(self, time_format: int, parent=None):
+        super().__init__(parent)
+        self.setDisplayFormat("HH:mm" if time_format == 24 else "hh:mm AP")
+        self.setWrapping(True)
+        self.setKeyboardTracking(False)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setFixedHeight(27)
+
+    def enterEvent(self, event):
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        return super().enterEvent(event)
+
+    def set_minutes(self, minutes: int):
+        self.setTime(QTime(minutes // 60, minutes % 60))
+
+    def minutes(self) -> int:
+        t = self.time()
+        return t.hour() * 60 + t.minute()
+
+
 class USlider(QSlider):
     clicked = pyqtSignal(int)
 

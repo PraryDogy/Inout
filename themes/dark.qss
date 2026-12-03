@@ -195,20 +195,28 @@ UTextEdit {
     padding: 5px 2px 5px 2px;
 }
 
-USpinBox {
+/* =====================================================================
+   ПОЛЯ ВРЕМЕНИ И ЧИСЕЛ (USpinBox, UTimeEdit)
+   ===================================================================== */
+
+USpinBox,
+UTimeEdit {
     background: #1d2834;
     border: 1px solid #2b3947;
     border-radius: 4px;
     color: #c9d1da;
 }
 
-USpinBox:hover {
+USpinBox:hover,
+UTimeEdit:hover {
     background: #263446;
     border: 1px solid #3a4b5e;
 }
 
 USpinBox::up-button,
-USpinBox::down-button {
+USpinBox::down-button,
+UTimeEdit::up-button,
+UTimeEdit::down-button {
     background: transparent;
     border: none;
     color: #c9d1da;
@@ -217,29 +225,35 @@ USpinBox::down-button {
     border-radius: 3px;
 }
 
-USpinBox::up-button {
+USpinBox::up-button,
+UTimeEdit::up-button {
     margin-top: 2px;
     margin-right: 2px;
 }
 
-USpinBox::down-button {
+USpinBox::down-button,
+UTimeEdit::down-button {
     margin-bottom: 2px;
     margin-right: 2px;
 }
 
 USpinBox::up-button:pressed,
-USpinBox::down-button:pressed {
+USpinBox::down-button:pressed,
+UTimeEdit::up-button:pressed,
+UTimeEdit::down-button:pressed {
     background: #2f3f53;
     border: none;
 }
 
-USpinBox::up-arrow {
+USpinBox::up-arrow,
+UTimeEdit::up-arrow {
     width: 9px;
     height: 9px;
     image: url("./icons/gray/arrow_up.svg");
 }
 
-USpinBox::down-arrow {
+USpinBox::down-arrow,
+UTimeEdit::down-arrow {
     width: 9px;
     height: 9px;
     image: url("./icons/gray/arrow_down.svg");
@@ -661,4 +675,8 @@ UTableWidget::item:selected,
 UTableWidget::item:selected:!active {
     background: #22303f;
     color: #c9d1da;
+}
+
+TransparentLabel[state="warn"] {
+    color: #f5b942;
 }

@@ -15,7 +15,7 @@ from ._base_widgets import (
     UMainWindow, ULineEdit, UPushButton,
 )
 from .table import TimeSpinBox
-
+from ._base_widgets import UTableWidget, UTimeEdit
 DEFAULT_START = 9 * 60    # 09:00
 DEFAULT_END = 18 * 60     # 18:00
 
@@ -64,13 +64,13 @@ class NewUserWin(UMainWindow):
         lay.addWidget(self.name_edit)
 
         lay.addWidget(TransparentLabel(Lng.shift_start))
-        self.start_edit = TimeSpinBox(JsonData.time_format)
-        self.start_edit.setValue(DEFAULT_START)
+        self.start_edit = UTimeEdit(JsonData.time_format)
+        self.start_edit.set_minutes(DEFAULT_START)
         lay.addWidget(self.start_edit)
 
         lay.addWidget(TransparentLabel(Lng.shift_end))
-        self.end_edit = TimeSpinBox(JsonData.time_format)
-        self.end_edit.setValue(DEFAULT_END)
+        self.end_edit = UTimeEdit(JsonData.time_format)
+        self.end_edit.set_minutes(DEFAULT_END)
         lay.addWidget(self.end_edit)
 
         self.central_layout.addWidget(form)
@@ -107,8 +107,8 @@ class NewUserWin(UMainWindow):
 
     def _save(self):
         name = self.name_edit.text().strip()
-        start = self.start_edit.value()
-        end = self.end_edit.value()
+        start = self.start_edit.minutes()
+        end = self.end_edit.minutes()
 
         if not name:
             self._show_error(Lng.name_empty)

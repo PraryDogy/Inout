@@ -3,12 +3,14 @@ import datetime as dt
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QValidator
-from PyQt6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidgetItem
+from PyQt6.QtWidgets import (QAbstractItemView, QDateTimeEdit, QHeaderView,
+                             QTableWidgetItem)
 from sqlalchemy import insert, select, update
 
-from system.database import Dbase, Shedule, make_day_values   # уточните путь
-from cfg import JsonData                                      # уточните путь
-from ._base_widgets import UTableWidget, USpinBox
+from cfg import JsonData  # уточните путь
+from system.database import Dbase, Shedule, make_day_values  # уточните путь
+
+from ._base_widgets import USpinBox, UTableWidget, UTimeEdit
 
 DASH = "—"
 PLANNED_MINUTES = 8 * 60
@@ -197,9 +199,17 @@ class Table(UTableWidget):
 
         minutes = current.hour * 60 + current.minute if current else default
 
-        editor = TimeSpinBox(JsonData.time_format, self)
-        editor.setValue(minutes)
+        editor = UTimeEdit(JsonData.time_format, self)
+        editor.set_minutes(minutes)
         editor.editingFinished.connect(self._commit_editor)
+
+        self._editor = editor
+        self._editor_day = day
+        self._editor_col = col
+
+        self.setCellWidget(row, col, editor)
+        editor.setFocus()
+        editor.setCurrentSection(QDateTimeEdit.Section.HourSection)
 
         self._editor = editor
         self._editor_day = day
@@ -219,7 +229,7 @@ class Table(UTableWidget):
         self._editor_day = None
         self._editor_col = None
 
-        minutes = editor.value()
+        minutes = editor.minutes()
         self.removeCellWidget(day.day - 1, col)  # виджет удаляется через deleteLater
         self._save_time(day, col, minutes)
 
