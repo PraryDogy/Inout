@@ -1,9 +1,16 @@
-from ._base_widgets import UMainWindow
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtWidgets import QSplitter
+
+from ._base_widgets import UMainWindow
+
 
 class WinMain(UMainWindow):
 	def __init__(self, parent = None):
 		super().__init__(parent)
+		self.splitter = QSplitter(self)
+		self.splitter.setOrientation(Qt.Orientation.Horizontal)
+		self.central_layout.addWidget(self.splitter)
 
 
 	def center_screen(self):
