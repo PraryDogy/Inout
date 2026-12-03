@@ -72,11 +72,12 @@ class Table(UTableWidget):
         self.setColumnCount(len(HEADERS[0]))
         self.verticalHeader().setVisible(False)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.horizontalHeader().setDefaultAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.cellDoubleClicked.connect(self._on_double_click)
 
         self.refresh()
