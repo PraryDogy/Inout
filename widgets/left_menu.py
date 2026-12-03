@@ -54,7 +54,7 @@ class LeftMenu(TransparentWidget):
         lay.setSpacing(8)
 
         # 1. выбор пользователя
-        self.users_menu = UMenu(self)
+        self.users_menu = UMenu()
         self.users_menu.aboutToShow.connect(self._fill_users_menu)
         self.select_btn = UPushButton(Lng.select_user)
         self.select_btn.setMenu(self.users_menu)
