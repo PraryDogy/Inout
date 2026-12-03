@@ -4,51 +4,6 @@
    Слои различаются фоном и рамкой. Цвет акцента используется только
    для действий и состояний: основная кнопка, теги, активная зона.
 
-   Палитра (по ролям):
-     Фоны
-       #000000                  просмотр изображений, превью поиска
-       #080b0f                  окно (UMainWindow)
-       #10161d                  UFrame
-       #141c25                  UGroupBox, списки, деревья, таблицы, меню
-       #1d2834                  кнопки, поля, спинбокс, тултип, шапка таблицы
-       #121a23                  зона перетаскивания
-       #19232e                  UGroupBox
-       #1b2530                  HoverGroupBox в базовом состоянии
-       #243241                  HoverGroupBox при наведении
-       rgba(40, 54, 69, 200)    кнопка «вверх»
-       rgba(0, 0, 0, 150)       затемнение окна
-     Рамки (приглушённые)
-       #223040                  рамка UFrame, групп, списков, таблиц, меню
-       #26333f                  рамка UGroupBox, HoverGroupBox
-       #2b3947                  рамка кнопок, полей, спинбокса, тегов
-       #3a4b5e                  рамка при наведении
-       #4a5d72                  рамка индикаторов при наведении
-     Состояния
-       #22303f                  наведение строк, выделение, отметка
-       #263446                  наведение кнопок и полей
-       #2f3f53                  нажатие, иконочная кнопка: выбрано
-       #5d7490                  полоса прокрутки: нажатие
-     Текст
-       #c9d1da                  основной текст
-       #f2f5f8                  текст на заливке кнопок и тегов
-       #9aa6b2                  серый текст подписей
-     Акцент (только действия и состояния)
-       #0a6ce0                  ActiveButton, синий тег
-       #1a7cf0                  ActiveButton: наведение и рамка
-       #0859bd                  ActiveButton: нажатие
-       #2f5f96                  пунктирная рамка зоны перетаскивания (не используется)
-     Теги
-       #303b46 / #3d4a56        серый
-       #064e3b / #10b981        зелёный
-       #3a2c12 / #6b5420        жёлтый
-       #7f1d1d / #ef4444        красный
-     Слайдер
-       #3a4d61                  дорожка
-       #aab6c2                  ползунок
-     Base-слой
-       #131b24                  BaseGroupBox, UListWidget, UTreeView, UTreeWidget
-       #17202a                  рамка Base-слоя
-
    ВАЖНО: цвет выделения списков (#22303f) дублируется в system/themes.py,
    класс DarkTreeTheme.sel_color. При смене цвета меняйте в обоих местах.
    Выделение дерева (UTreeView, UTreeWidget) рисует делегат, в QSS его нет.
@@ -65,14 +20,12 @@ TransparentWidget,
 TransparentLineEdit,
 TransparentTextEdit,
 TransparentMenu,
-TransparentScrollArea,
-ImgViewSvg {
+TransparentScrollArea {
     background: transparent;
     border: none;
     color: #c9d1da;
 }
 
-/* проверить: grep по коду, используется ли класс */
 MacControlButton {
     background: transparent;
     border: none;
@@ -93,14 +46,6 @@ UMainWindow {
 UFrame {
     background: #10161d;
     border: 1px solid #223040;
-    border-radius: 8px;
-    color: #c9d1da;
-}
-
-/* рамка прозрачна, чтобы не было сдвига при изменении */
-UBlackFrame {
-    background: #000000;
-    border: 1px solid transparent;
     border-radius: 8px;
     color: #c9d1da;
 }
@@ -136,71 +81,9 @@ DarkGroupBox {
     color: #c9d1da;
 }
 
-
-/* Миниатюры */
-/* PY: размер миниатюры — setFixedSize в коде.
-   Рамка остаётся в QSS, потому что меняется при выделении. */
-Thumb {
-    border-radius: 8px;
-}
-
-Thumb[framed="noframe"] {
-    border: 2px solid transparent;
-}
-
-Thumb[framed="frame"] {
-    border: 2px solid #0a6ce0;
-}
-
-SquareThumb {
-    background: #19232e;
-}
-
-/* PY: размер плитки — setFixedSize, отступы — setContentsMargins. */
-ThumbImgWidget {
-    background: #1a232d;
-    border-radius: 6px;
-}
-
-/* PY: размер шрифта 11px — QFont в коде. */
-ThumbFilenameWid {
-    font-size: 11px;
-}
-
-/* PY: размер шрифта 11px — QFont в коде. */
-ThumbBlueTextWidget {
-    font-size: 11px;
-}
-
-/* PY: размер шрифта 11px — QFont в коде. */
-ThumbMiuzBlueTextWidget {
-    font-size: 11px;
-}
-
 _TitleTextLabel {
     font-weight: bold;
     font-size: 20px;
-}
-
-
-/* Чёрные области: просмотр изображений, превью поиска */
-WinImgViewGraphics,
-WinImageView {
-    background: #000000;
-    border-radius: 8px;
-}
-
-/* Зона перетаскивания: нейтральная, статус передаёт иконка */
-WinImgSearchDropWidget {
-    background: #121a23;
-    border: 2px dashed #2b3947;
-    border-radius: 8px;
-}
-
-
-UMainWinOverlay {
-    background: rgba(0, 0, 0, 150);
-    border-radius: 8px;
 }
 
 
@@ -251,22 +134,6 @@ ActiveButton:pressed {
     border: 1px solid #0a6ce0;
 }
 
-AccentButton {
-    background: #15447f;
-    border: 1px solid #2a5c98;
-    color: #e6eefc;
-}
-
-AccentButton:hover {
-    background: #1b5394;
-    border: 1px solid #3a6fb0;
-}
-
-AccentButton:pressed {
-    background: #0d2c52;
-    border: 1px solid #2a5c98;
-}
-
 RedButton {
     background: #d11f2e;
     border: 1px solid #e0313f;
@@ -282,7 +149,6 @@ RedButton:pressed {
     background: #e0313f;
     border: 1px solid #f04a57;
 }
-
 
 SvgBg {
     background: transparent;
@@ -319,6 +185,14 @@ ULineEdit {
 ULineEdit:hover {
     background: #263446;
     border: 1px solid #3a4b5e;
+}
+
+UTextEdit {
+    background: #1d2834;
+    border: 1px solid #2b3947;
+    border-radius: 6px;
+    color: #c9d1da;
+    padding: 5px 2px 5px 2px;
 }
 
 USpinBox {
@@ -369,19 +243,6 @@ USpinBox::down-arrow {
     width: 9px;
     height: 9px;
     image: url("./icons/gray/arrow_down.svg");
-}
-
-SearchWidLineEdit {
-    padding-left: 25px;
-    padding-right: 25px;
-}
-
-BarTopLineEdit {
-    background: transparent;
-}
-
-BarTopLineEdit:focus {
-    background: #1d2834;
 }
 
 
@@ -746,19 +607,6 @@ WrapLabel[text_size="big"] {
     font-size: 20px;
 }
 
-CalendarCircle[circle="selected"] {
-    background: #0a6ce0;
-    border-radius: 13px;
-    color: #f2f5f8;
-    font-weight: bold;
-}
-
-CalendarCircle[circle="today"] {
-    background: #303b46;
-    border-radius: 13px;
-    color: #c9d1da;
-}
-
 QToolTip {
     background: #1d2834;
     border: 1px solid #3a4b5e;
@@ -770,177 +618,46 @@ QToolTip {
 
 
 /* =====================================================================
-   ВЫБОР ПУТИ
-   Состояние (warn / ok) передаётся иконкой в коде, не цветом зоны.
-   Рамка и фон одинаковые, чтобы зона не конкурировала с ActiveButton.
+   ТАБЛИЦЫ
    ===================================================================== */
 
-
-ChoosePathWidget {
-    background: transparent;
-    border: none;
-}
-
-ChoosePathWidget > TransparentFrame {
-    background: transparent;
-    border: none;
-}
-
-ChoosePathWidget > TransparentFrame[state="ok"] {
-    background: #10b981;
-}
-
-ChoosePathWidget > TransparentFrame[state="warn"] {
-    background: #d9a520;
-}
-
-/* =====================================================================
-   ЗАГОЛОВКИ СТРАНИЦ
-   ===================================================================== */
-
-ServerLabel {
-    padding-left: 1px;
-}
-
-
-/* =====================================================================
-   КАЛЕНДАРЬ
-   ===================================================================== */
-
-CalendarBigDate {
-    color: #b4bcc6;
-    font-size: 25pt;
-}
-
-
-ServerList::item {
-    background: transparent;
-    border: none;
-    color: #c9d1da;
-    height: 30px;
-}
-
-ServerList::item:selected,
-ServerList::item:selected:!active {
-    background: #2f3f53;
-    border-radius: 6px;
-}
-
-IgnoreListWin UListWidget {
-    background: #121c25;
-    border: 1px solid #2b3947;
-    border-radius: 6px;
-    color: #c9d1da;
-    padding: 4px 4px 4px 4px;
-}
-
-IgnoreListWin UListWidget::item {
-    background: transparent;
-    border: none;
-    color: #c9d1da;
-    height: 30px;
-}
-
-IgnoreListWin UListWidget::item:selected,
-IgnoreListWin UListWidget::item:selected:!active {
-    background: #2f3f53;
-    border-radius: 6px;
-}
-
-
-
-
-UTextEdit {
-    background: #1d2834;
-    border: 1px solid #2b3947;
-    border-radius: 6px;
-    color: #c9d1da;
-    padding: 5px 2px 5px 2px;
-}
-
-
-MfAliasWidget ULineEdit {
-    background: #212e3b;
-}
-
-MfAliasWidget UPushButton {
-    background: #212e3b;
-}
-
-
-RebootableSettings UPushButton {
-    background: #212e3b;
-}
-
-RebootableSettings USpinBox {
-    background: #212e3b;
-}
-
-ThemeBtn {
-    color: #c9d1da;
-    border-radius: 16px;
-}
-
-ThemeBtn[selected="false"] {
-    background: #1d2834;
-    border: 1px solid #26333f;
-}
-
-ThemeBtn[selected="false"][hovered="true"] {
-    background: #263446;
-    border: 1px solid #3a4b5e;
-}
-
-ThemeBtn[selected="true"] {
-    background: #263446;
-    border: 2px solid #0a6ce0;
-}
-
-ThemeBtn[selected="true"][hovered="true"] {
-    background: #2f3f53;
-    border: 2px solid #1a7cf0;
-}
-
-WinTextSearch UTextEdit {
-    background: #19232d;
-    border: 1px solid #2b3947;
-}
-
-UpBtn {
-    background: rgba(40, 54, 69, 255);
-    border: 1px solid #2b3947;
-    border-radius: 18px;
-}
-
-
-PathFoundOverlay {
-    border-radius: 8px;
-    background: #1e2a37;
-    border: 1px solid #3a4b5e;
-}
-
-ServersWin UListWidget {
-    background: #19232e;
-    border: 1px solid #26333f;
+UTableWidget {
+    background: #141c25;
+    border: 1px solid #223040;
     border-radius: 8px;
     color: #c9d1da;
+    gridline-color: #1d2834;
+    padding: 2px 2px 2px 2px;
+    selection-background-color: #22303f;
+    selection-color: #c9d1da;
 }
 
-/* обычное состояние */
-RowArrowWidget {
+UTableWidget QTableCornerButton::section {
+    background: #1d2834;
+    border: none;
+    border-bottom: 1px solid #223040;
+    border-right: 1px solid #223040;
+}
+
+UTableWidget QHeaderView::section {
+    background: #1d2834;
+    color: #9aa6b2;
+    border: none;
+    border-bottom: 1px solid #223040;
+    padding: 5px 8px 5px 8px;
+    font-size: 11px;
+    font-weight: normal;
+}
+
+UTableWidget::item {
     background: transparent;
     border: none;
-    border-radius: 6px;
+    color: #c9d1da;
+    padding: 4px 8px 4px 8px;
 }
 
-/* наведение */
-RowArrowWidget[hovered="true"] {
+UTableWidget::item:selected,
+UTableWidget::item:selected:!active {
     background: #22303f;
-}
-
-/* Сортировка каталогов: список внутри карточки */
-CatalogOrderWin UListWidget {
-    background: #19232e;
-    border: 1px solid #26333f;
-    border-radius: 8px;
+    color: #c9d1da;
 }
