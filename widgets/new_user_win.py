@@ -29,7 +29,6 @@ class NewUserWin(UMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        self.setFixedWidth(360)
         self.set_always_on_top()
         self.show_titlebar_sep()
         self.setWindowTitle(Lng.new_user)
@@ -46,9 +45,11 @@ class NewUserWin(UMainWindow):
         self._setup_buttons()
 
         self.name_edit.returnPressed.connect(self._save)
-        self.adjustSize()
-        self.setFixedSize(self.width(), self.height())
 
+        self.setFixedWidth(360)
+        # self.setFixedHeight(300)
+        self.adjustSize()
+        self.setFixedHeight(self.height())
     # ---------- интерфейс ----------
 
     def _setup_form(self):

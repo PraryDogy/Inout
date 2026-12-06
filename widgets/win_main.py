@@ -46,11 +46,12 @@ class WinMain(UMainWindow):
 			self.new_user_win.activateWindow()
 			return
 
-		self.new_user_win = NewUserWin(self)
+		self.new_user_win = NewUserWin()
 		self.new_user_win.user_created.connect(self._on_user_created)
 		self.new_user_win.destroyed.connect(self._on_new_user_win_closed)
 		self.new_user_win.center_to_parent(self)
 		self.new_user_win.show()
+		self.new_user_win.raise_()
 
 	def _on_new_user_win_closed(self):
 		self.new_user_win = None
